@@ -66,7 +66,8 @@ button:active{background:var(--g);color:#000}
 </div>
 <div id="start">
   <h1>HUD</h1>
-  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
+  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. TGT tracks vehicles and locks the one nearest the centre, so AIM-9 homes on it. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
+  <p style="color:#ffd23d">Passenger use only. Never use this while you are driving.</p>
   <div class="row"><button id="bGo">ENGAGE</button><button id="bSim">DEMO</button></div>
   <p id="note"></p>
 </div>
@@ -279,58 +280,112 @@ cv.addEventListener('click', e => {
   }
 });
 
-/* ---------- face tracking (runs on the device; boxes only, nobody is identified) ---------- */
+/* ---------- vehicle tracking and lock-on (runs on the device, nothing is uploaded) ---------- */
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const tgt = { on:false, state:'OFF', det:null, faces:[], lastT:0 };
+// label and typical height in metres, used to estimate range from how tall the vehicle looks
+const VEH = { car:['CAR', 1.5], truck:['TRUCK', 3.2], bus:['BUS', 3.1], motorcycle:['MOTO', 1.4], bicycle:['BIKE', 1.5], train:['TRAIN', 3.8], boat:['BOAT', 2.5], airplane:['ACFT', 5] };
+const tgt = { on:false, state:'OFF', det:null, objs:[], lastT:0, lock:null };
 async function toggleTgt() {
+  const label = () => { $('bTgt').textContent = 'TGT ' + tgt.state; };
   if (tgt.state === 'LOADING') return;
-  if (tgt.on) { tgt.on = false; tgt.faces = []; tgt.state = 'OFF'; return label(); }
+  if (tgt.on) { tgt.on = false; tgt.objs = []; tgt.lock = null; tgt.state = 'OFF'; return label(); }
+  if (S.sim) { say('NO CAMERA IN DEMO'); return; }
   if (!tgt.det) {
     tgt.state = 'LOADING'; label();
     try {
       const v = await import(MP + '/vision_bundle.mjs');
       const fs = await v.FilesetResolver.forVisionTasks(MP + '/wasm');
-      const opt = d => ({ baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite', delegate:d },
-                          runningMode:'VIDEO', minDetectionConfidence:.5 });
-      try { tgt.det = await v.FaceDetector.createFromOptions(fs, opt('GPU')); }
-      catch (e) { tgt.det = await v.FaceDetector.createFromOptions(fs, opt('CPU')); }
+      const opt = d => ({ baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite', delegate:d },
+                          runningMode:'VIDEO', scoreThreshold:.35, maxResults:10, categoryAllowlist:Object.keys(VEH) });
+      try { tgt.det = await v.ObjectDetector.createFromOptions(fs, opt('GPU')); }
+      catch (e) { tgt.det = await v.ObjectDetector.createFromOptions(fs, opt('CPU')); }
     } catch (e) { console.warn(e); tgt.state = 'FAIL'; return label(); }
   }
   tgt.on = true; tgt.state = 'ON'; label();
-  function label() { $('bTgt').textContent = 'TGT ' + tgt.state; }
 }
-function detectFaces(now) {
-  if (!tgt.on || !tgt.det || !S.camOn || vid.readyState < 2 || now - tgt.lastT < 90) return;
+function detectObjs(now) {
+  if (!tgt.on || !tgt.det || !S.camOn || vid.readyState < 2 || now - tgt.lastT < 110) return;
   tgt.lastT = now;
   let res; try { res = tgt.det.detectForVideo(vid, now); } catch (e) { return; }
   const vw = vid.videoWidth, vh = vid.videoHeight, sc = Math.max(W / vw, H / vh), ox = (W - vw * sc) / 2, oy = (H - vh * sc) / 2;
   const fresh = (res.detections || []).map(d => {
     const b = d.boundingBox; let x = ox + b.originX * sc; const w = b.width * sc;
     if (S.front) x = W - x - w;
-    return { x, y: oy + b.originY * sc, w, h: b.height * sc };
-  });
+    return { x, y: oy + b.originY * sc, w, h: b.height * sc, k: (d.categories && d.categories[0] && d.categories[0].categoryName) || 'car' };
+  }).filter(f => VEH[f.k]);
+  const mid = o => [o.x + o.w / 2, o.y + o.h / 2], gap = (a, b) => { const p = mid(a), q = mid(b); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
   for (const f of fresh) {                                       // ease towards the nearest previous box
-    let best = null, bd = 1e9;
-    for (const p of tgt.faces) { const d = Math.hypot(p.x + p.w/2 - f.x - f.w/2, p.y + p.h/2 - f.y - f.h/2); if (d < bd) { bd = d; best = p; } }
+    let best = null, bd = 1e9; for (const p of tgt.objs) { const d = gap(p, f); if (d < bd) { bd = d; best = p; } }
     if (best && bd < f.w) { f.x = lerp(best.x, f.x, .6); f.y = lerp(best.y, f.y, .6); f.w = lerp(best.w, f.w, .6); f.h = lerp(best.h, f.h, .6); }
   }
-  tgt.faces = fresh.sort((a, b) => a.x - b.x);
+  const L = tgt.lock;
+  if (L) {                                                       // keep following the vehicle already chosen
+    let m = null, bd = Math.max(L.w, L.h, 50); for (const f of fresh) { const d = gap(L, f); if (d < bd) { bd = d; m = f; } }
+    if (m) { L.x = m.x; L.y = m.y; L.w = m.w; L.h = m.h; L.k = m.k; L.seen = now; m.isLock = true;
+      if (!L.locked && now - L.t0 > 900) { L.locked = true; say('LOCK'); thump(0, 1400, 1900, .12, .25); } }
+    else if (now - L.seen > 800) { tgt.lock = null; }
+  }
+  if (!tgt.lock && fresh.length) {                               // otherwise take whichever is nearest the centre marker
+    let m = null, bd = Math.min(W, H) * .45; for (const f of fresh) { const d = Math.hypot(f.x + f.w / 2 - bore.x, f.y + f.h / 2 - bore.y); if (d < bd) { bd = d; m = f; } }
+    if (m) { tgt.lock = { x:m.x, y:m.y, w:m.w, h:m.h, k:m.k, t0:now, seen:now, locked:false, rng:100, wp:null }; m.isLock = true; }
+  }
+  tgt.objs = fresh;
 }
-function drawFaces() {
-  const focal = ppd * 180 / Math.PI;
-  tgt.faces.forEach((f, i) => {
-    const k = Math.min(f.w, f.h) * .28, x2 = f.x + f.w, y2 = f.y + f.h;
-    ctx.beginPath();
-    ctx.moveTo(f.x, f.y + k); ctx.lineTo(f.x, f.y); ctx.lineTo(f.x + k, f.y);
-    ctx.moveTo(x2 - k, f.y); ctx.lineTo(x2, f.y); ctx.lineTo(x2, f.y + k);
-    ctx.moveTo(x2, y2 - k); ctx.lineTo(x2, y2); ctx.lineTo(x2 - k, y2);
-    ctx.moveTo(f.x + k, y2); ctx.lineTo(f.x, y2); ctx.lineTo(f.x, y2 - k);
-    ctx.stroke();
-    text('TGT ' + (i + 1), f.x, f.y - 8 * u, 11);
-    text('~' + (0.16 * focal / f.w).toFixed(1) + 'M', x2, y2 + 9 * u, 11, 'right');
-  });
+function lockStep() {                                            // where the chosen vehicle is in the world, for the missile and the gunsight
+  const L = tgt.lock; if (!L) return;
+  L.rng = Math.max(6, Math.min(600, VEH[L.k][1] * focal / Math.max(8, L.h)));
+  const ax = (L.x + L.w / 2 - bore.x) / focal, ay = -(L.y + L.h / 2 - bore.y) / focal, c = cam3;
+  const d = [c.F[0] + c.R[0] * ax + c.U[0] * ay, c.F[1] + c.R[1] * ax + c.U[1] * ay, c.F[2] + c.R[2] * ax + c.U[2] * ay], n = L.rng / vlen(d);
+  L.wp = [d[0] * n, d[1] * n, d[2] * n];
+}
+function corners(x, y, w, h, k) {
+  const x2 = x + w, y2 = y + h; ctx.beginPath();
+  ctx.moveTo(x, y + k); ctx.lineTo(x, y); ctx.lineTo(x + k, y); ctx.moveTo(x2 - k, y); ctx.lineTo(x2, y); ctx.lineTo(x2, y + k);
+  ctx.moveTo(x2, y2 - k); ctx.lineTo(x2, y2); ctx.lineTo(x2 - k, y2); ctx.moveTo(x + k, y2); ctx.lineTo(x, y2); ctx.lineTo(x, y2 - k); ctx.stroke();
+}
+function drawTargets(now) {
+  ctx.save(); ctx.globalAlpha = .7;
+  for (const f of tgt.objs) { if (f.isLock) continue; corners(f.x, f.y, f.w, f.h, Math.min(f.w, f.h) * .22); text(VEH[f.k][0], f.x, f.y - 8 * u, 10); }
+  ctx.restore();
+  const L = tgt.lock; if (!L) return;
+  const cx = L.x + L.w / 2, cy = L.y + L.h / 2, s = Math.max(L.w, L.h, 34 * u) + 10 * u;
+  if (L.locked) {
+    ctx.save(); ctx.lineWidth = 2.2 * u; ctx.strokeRect(cx - s / 2, cy - s / 2, s, s);
+    const k = s * .32; ctx.beginPath(); ctx.moveTo(cx, cy - k); ctx.lineTo(cx + k, cy); ctx.lineTo(cx, cy + k); ctx.lineTo(cx - k, cy); ctx.closePath(); ctx.stroke(); ctx.restore();
+    text('LOCK ' + VEH[L.k][0], cx, cy - s / 2 - 10 * u, 13, 'center'); text(Math.round(L.rng) + 'M', cx, cy + s / 2 + 11 * u, 13, 'center');
+  } else {
+    ctx.save(); ctx.setLineDash([6 * u, 5 * u]); ctx.lineDashOffset = -now / 30; ctx.strokeRect(cx - s / 2, cy - s / 2, s, s); ctx.restore();
+    text('ACQ', cx, cy - s / 2 - 10 * u, 12, 'center');
+  }
 }
 
+/* lead-computing gunsight: the pipper shows where rounds will land, lagging behind as the nose swings */
+const rate = { x:0, y:0, prev:null, t:0 };
+let gunT = -1e9;
+function rateStep(now) {
+  const dt = (now - rate.t) / 1000; rate.t = now;
+  if (rate.prev && dt > 0 && dt < .2) {
+    const dF = vadd(cam3.F, rate.prev, -1);
+    rate.x = lerp(rate.x, vdot(dF, cam3.R) / dt, .12); rate.y = lerp(rate.y, vdot(dF, cam3.U) / dt, .12);
+  }
+  rate.prev = cam3.F;
+}
+function drawGunsight(now) {
+  if (!gun.on && now - gunT > 1200) return;
+  const L = tgt.lock, rng = L && L.locked ? L.rng : 400, tof = rng / 1000 * 1.15, drop = 4.9 * tof * tof / rng;
+  let dx = focal * (-rate.x * tof - cam3.R[2] * drop), dy = focal * (rate.y * tof + cam3.U[2] * drop);
+  const lim = Math.min(W, H) * .36, m = Math.hypot(dx, dy); if (m > lim) { dx *= lim / m; dy *= lim / m; }
+  const px = bore.x + dx, py = bore.y + dy, r = 24 * u;
+  ctx.save(); ctx.lineWidth = 1.6 * u;
+  line(bore.x - 7 * u, bore.y - 30 * u, bore.x + 7 * u, bore.y - 30 * u); line(bore.x, bore.y - 37 * u, bore.x, bore.y - 23 * u);   // gun cross
+  if (m > r + 8 * u) { const k = (Math.hypot(dx, dy) - r) / Math.hypot(dx, dy); line(bore.x + dx * .06, bore.y + dy * .06, bore.x + dx * k, bore.y + dy * k); }
+  ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.stroke();
+  for (let a = 0; a < 12; a++) { const c = Math.cos(a * Math.PI / 6), s2 = Math.sin(a * Math.PI / 6), o = a % 3 ? 4 : 8; line(px + c * r, py + s2 * r, px + c * (r + o * u), py + s2 * (r + o * u)); }
+  ctx.beginPath(); ctx.arc(px, py, 2 * u, 0, 7); ctx.fill();
+  ctx.lineWidth = 4 * u; ctx.beginPath(); ctx.arc(px, py, r - 5 * u, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, rng / 800)); ctx.stroke();   // range bar
+  ctx.restore();
+  text((L && L.locked ? '' : 'STBY ') + Math.round(rng) + 'M', px, py + r + 18 * u, 11, 'center');
+}
 
 /* ---------- weapons simulation: effects drawn over the camera, fixed in the world as you pan ---------- */
 const fx = $('fx'), fc = fx.getContext('2d'), view = $('view');
@@ -387,16 +442,17 @@ function fireRound() {
   if (!useStore('gun', 5, 'bGun', 'GUN')) return;
   const c = cam3, a = rs() * .004, b = rs() * .004, dir = [c.F[0] + c.R[0]*a + c.U[0]*b, c.F[1] + c.R[1]*a + c.U[1]*b, c.F[2] + c.R[2]*a + c.U[2]*b];
   shots.push({ k:'g', p: wpos(.3, -.55, 1.6), v: [dir[0] * 1000, dir[1] * 1000, dir[2] * 1000], t:0, life:1.3 });
-  muzzle = 1; shake = Math.max(shake, 2.5); sndGun();
+  muzzle = 1; gunT = performance.now(); shake = Math.max(shake, 2.5); sndGun();
   if (Math.random() < .5) puff(0, wpos(.3 + rs() * .05, -.5, 1.9), vadd([rs(), rs(), 1], c.F, 4), .08, 1.2, .22, rnd(.5, .9));
 }
 let rail = 1;
 function fireMissile() {
   if (!useStore('aim', 1, 'bAim', 'AIM-9')) return;
-  rail = -rail; const c = cam3;
+  rail = -rail; const c = cam3, L = tgt.lock, home = !!(L && L.locked && L.wp);
   shots.push({ k:'m', p: wpos(rail * 1.3, -.9, 2.6), v: vadd([0, 0, -1.5], c.F, 25), dir: vadd(c.F, c.U, .012), Rl: c.R, Ul: c.U,
-               t:0, t0:.12, burn:1.7, acc:260, life:1.9, wob:30, ph: rnd(6.283), td:0, pr:.18, pa:.36, size:2.2, len:2.9, wid:.13 });
-  say('FOX 2'); shake = Math.max(shake, 7); glare = Math.max(glare, .12); sndMotor(2.0, .75);
+               t:0, t0:.12, burn: home ? 3.5 : 1.7, acc: home ? 150 : 260, life: home ? 4 : 1.9, wob: home ? 10 : 30, ph: rnd(6.283), td:0, pr:.18, pa:.36, size:2.2, len:2.9, wid:.13,
+               home, tp: home ? L.wp.slice() : null });
+  say(home ? 'FOX 2' : 'FOX 2  NO LOCK'); shake = Math.max(shake, 7); glare = Math.max(glare, .12); sndMotor(2.0, .75);
   if (navigator.vibrate) navigator.vibrate(60);
 }
 function fireRocket() {
@@ -447,6 +503,13 @@ function fxStep(now) {
       continue;
     }
     const burning = s.t > s.t0 && s.t < s.burn;
+    if (s.home) {                                                // steer towards the locked vehicle, or where it was last seen
+      if (tgt.lock && tgt.lock.wp) s.tp = tgt.lock.wp.slice();
+      const to = vadd(s.tp, s.p, -1), dist = vlen(to), sp = vlen(s.v) || 1;
+      if (dist < Math.max(3, sp * dt * 1.3)) { explode(s.tp, Math.max(.35, Math.min(2.2, vlen(s.tp) / 200))); say('SPLASH'); shots.splice(i, 1); continue; }
+      if (s.t > s.t0) { const k = Math.min(1, 7 * dt), d = [s.v[0] / sp + (to[0] / dist - s.v[0] / sp) * k, s.v[1] / sp + (to[1] / dist - s.v[1] / sp) * k, s.v[2] / sp + (to[2] / dist - s.v[2] / sp) * k], n = vlen(d);
+        s.dir = [d[0] / n, d[1] / n, d[2] / n]; s.v = [s.dir[0] * sp, s.dir[1] * sp, s.dir[2] * sp]; }
+    }
     if (burning) {
       const w = s.wob * Math.exp(-s.t * 1.6) * dt, a = s.t * 9 + s.ph;
       s.v = vadd(vadd(vadd(s.v, s.dir, s.acc * dt), s.Rl, Math.cos(a) * w), s.Ul, Math.sin(a) * w);
@@ -760,13 +823,15 @@ function engineStart() {
   const horn = AC.createGain(); horn.gain.value = 0; horn.connect(master);
   const h1 = AC.createOscillator(), h2 = AC.createOscillator(); h1.type = h2.type = 'square'; h1.frequency.value = 470; h2.frequency.value = 590;
   h1.connect(horn); h2.connect(horn); h1.start(); h2.start();
-  eng.nodes = { out, rumble: mk('lowpass', 400, .7, 1), hiss: mk('bandpass', 2600, 1.2, .25), w1: osc('sawtooth', .035), w2: osc('sine', .05), horn, h1, h2 };
+  const sk1 = AC.createOscillator(), skf = AC.createBiquadFilter(), skg = AC.createGain(); sk1.type = 'sawtooth'; skf.type = 'lowpass'; skf.frequency.value = 2400; skg.gain.value = 0;
+  sk1.connect(skf); skf.connect(skg); skg.connect(master); sk1.start();
+  eng.nodes = { sk1, skg, out, rumble: mk('lowpass', 400, .7, 1), hiss: mk('bandpass', 2600, 1.2, .25), w1: osc('sawtooth', .035), w2: osc('sine', .05), horn, h1, h2 };
 }
 function engineStop() {
   eng.on = false; eng.stall = false;
   const n = eng.nodes; if (!n) return; eng.nodes = null;
-  n.out.gain.setTargetAtTime(0, AC.currentTime, .05); n.horn.gain.setTargetAtTime(0, AC.currentTime, .01);
-  setTimeout(() => { [n.rumble.src, n.hiss.src, n.w1.o, n.w2.o, n.h1, n.h2].forEach(x => { try { x.stop(); } catch (e) {} }); }, 400);
+  n.out.gain.setTargetAtTime(0, AC.currentTime, .05); n.horn.gain.setTargetAtTime(0, AC.currentTime, .01); n.skg.gain.setTargetAtTime(0, AC.currentTime, .01);
+  setTimeout(() => { [n.rumble.src, n.hiss.src, n.w1.o, n.w2.o, n.h1, n.h2, n.sk1].forEach(x => { try { x.stop(); } catch (e) {} }); }, 400);
 }
 function engineStep(now, dt) {
   if (!eng.on) return;
@@ -785,6 +850,15 @@ function engineStep(now, dt) {
   n.horn.gain.setTargetAtTime(eng.stall && Math.floor(now / 140) % 2 ? .11 : 0, t, .004);
 }
 
+/* missile seeker tone: low growl while searching, pulsing while acquiring, steady high tone on lock */
+function seekStep(now) {
+  const n = eng.nodes; if (!n) return;
+  const L = tgt.lock, st = !tgt.on ? 0 : !L ? 1 : L.locked ? 3 : 2, t = AC.currentTime;
+  const f = st === 3 ? 1080 + 25 * Math.sin(now * .05) : st === 2 ? 430 + 90 * Math.sin(now * .03) : 115 + 12 * Math.sin(now * .011);
+  const g = st === 0 ? 0 : st === 3 ? .05 : st === 2 ? (Math.floor(now / 70) % 2 ? .055 : .01) : .028 * (.6 + .4 * Math.sin(now * .02));
+  n.sk1.frequency.setTargetAtTime(f, t, .03); n.skg.gain.setTargetAtTime(g, t, .01);
+}
+
 /* ---------- back to the start screen ---------- */
 let watchId = null;
 function exitToMenu() {
@@ -794,7 +868,7 @@ function exitToMenu() {
   Object.assign(S, { hdg:null, hdgAbs:false, pitch:0, roll:0, lat:null, lon:null, alt:null, spd:null, crs:null, acc:null, vs:null, g:null, gMax:1, fixT:0, sim:false, camOn:false, oriT:0 });
   warn.cam = warn.gps = warn.ori = ''; SIM.t0 = 0; gotAbs = false; lastFix = null; track.length = 0; altHist.length = 0;
   shots.length = 0; parts.length = 0; gun.on = false; ripple.n = 0; glare = 0; shake = 0;
-  tgt.on = false; tgt.faces = []; tgt.state = 'OFF'; $('bTgt').textContent = 'TGT OFF';
+  tgt.on = false; tgt.objs = []; tgt.lock = null; tgt.state = 'OFF'; $('bTgt').textContent = 'TGT OFF';
   engineStop();
   if (wake) { try { wake.release(); } catch (e) {} wake = null; }
   $('bar').hidden = true; $('start').hidden = false; map.dirty = true;
@@ -897,7 +971,7 @@ function frame(now) {
   const cy = land ? Math.max(H * .5, topEnd + H * .2) : H * .42;
   const tapeH = Math.min(land ? H * .42 : H * .3, 260 * u);
   const xl = land ? W * .23 : safe.l + 64 * u, xr = land ? W * .77 : W - safe.r - 76 * u;
-  bore.x = W / 2; bore.y = cy;
+  bore.x = W / 2; bore.y = cy; basis(); rateStep(now);
   engineStep(now, Math.min(.1, (now - lastEng) / 1000 || 0)); lastEng = now;
   skyStep(now);
   fxStep(now);
@@ -918,7 +992,8 @@ function frame(now) {
     if (v !== 0) { ctx.beginPath(); ctx.moveTo(xr + k, vy + s * k); ctx.lineTo(xr, vy - s * k); ctx.lineTo(xr + 2 * k, vy - s * k); ctx.closePath(); ctx.fill(); }
     text((v > 0 ? '+' : '') + (U.vRound < 1 ? v.toFixed(1) : v) + ' ' + U.vU, xr + (v !== 0 ? 13 * u : 0), vy, 11);
   }
-  detectFaces(now); if (tgt.on) drawFaces();
+  detectObjs(now); lockStep(); if (tgt.on) drawTargets(now);
+  drawGunsight(now); seekStep(now);
   drawMap(); dataBlock();
   // cautions
   const stale = S.fixT && now - S.fixT > 8000;
@@ -990,7 +1065,7 @@ function demo() {
 $('bGo').onclick = engage;
 $('bSim').onclick = demo;
 $('bUnits').onclick = () => { unitIx = (unitIx + 1) % UNITS.length; $('bUnits').textContent = UNITS[unitIx].name; try { localStorage.setItem('hud.units', unitIx); } catch (e) {} };
-$('bCam').onclick = () => { if (S.sim) return; S.front = !S.front; tgt.faces = []; startCam(); };
+$('bCam').onclick = () => { if (S.sim) return; S.front = !S.front; tgt.objs = []; tgt.lock = null; startCam(); };
 $('bTgt').onclick = toggleTgt;
 $('bUnits').textContent = UNITS[unitIx].name;
 if (!window.isSecureContext) $('note').textContent = 'Camera and location only work when this page is served over https.';
