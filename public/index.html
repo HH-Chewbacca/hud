@@ -66,7 +66,7 @@ button:active{background:var(--g);color:#000}
 </div>
 <div id="start">
   <h1>HUD</h1>
-  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. TGT tracks vehicles and locks the one nearest the centre, so AIM-9 homes on it. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
+  <p>Hold the device up and look through it. Allow camera, location and motion when asked. DEMO needs no camera: point the device to fly, or it flies itself if motion is refused. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. TGT tracks vehicles and locks the one nearest the centre, so AIM-9 homes on it. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
   <p style="color:#ffd23d">Passenger use only. Never use this while you are driving.</p>
   <div class="row"><button id="bGo">ENGAGE</button><button id="bSim">DEMO</button></div>
   <p id="note"></p>
@@ -866,7 +866,7 @@ function exitToMenu() {
   removeEventListener('deviceorientationabsolute', onOri); removeEventListener('deviceorientation', onOri); removeEventListener('devicemotion', onMotion);
   if (vid.srcObject) { vid.srcObject.getTracks().forEach(t => t.stop()); vid.srcObject = null; }
   Object.assign(S, { hdg:null, hdgAbs:false, pitch:0, roll:0, lat:null, lon:null, alt:null, spd:null, crs:null, acc:null, vs:null, g:null, gMax:1, fixT:0, sim:false, camOn:false, oriT:0 });
-  warn.cam = warn.gps = warn.ori = ''; SIM.t0 = 0; gotAbs = false; lastFix = null; track.length = 0; altHist.length = 0;
+  warn.cam = warn.gps = warn.ori = ''; SIM.t0 = 0; SIM.live = false; gotAbs = false; lastFix = null; track.length = 0; altHist.length = 0;
   shots.length = 0; parts.length = 0; gun.on = false; ripple.n = 0; glare = 0; shake = 0;
   tgt.on = false; tgt.objs = []; tgt.lock = null; tgt.state = 'OFF'; $('bTgt').textContent = 'TGT OFF';
   engineStop();
@@ -1017,11 +1017,14 @@ let wake = null;
 async function keepAwake() { try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('start').hidden) keepAwake(); });
 
-async function engage() {
-  // motion permission must be requested straight from the tap (iOS)
+function askMotion() {                                           // must be called straight from the tap (iOS)
   const asks = [];
   try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) asks.push(DeviceOrientationEvent.requestPermission()); } catch (e) {}
   try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) asks.push(DeviceMotionEvent.requestPermission()); } catch (e) {}
+  return asks;
+}
+async function engage() {
+  const asks = askMotion();
   $('start').hidden = true; $('bar').hidden = false; audioInit(); engineStart(); resize();
   const res = await Promise.allSettled(asks);
   if (res.some(r => r.status === 'rejected' || r.value === 'denied')) warn.ori = 'MOTION DENIED';
@@ -1036,21 +1039,39 @@ async function engage() {
 }
 
 /* ---------- demo: a made-up orbit so the display can be tried at a desk ---------- */
-const SIM = { lat:52.0908, lon:0.1319, r:400, v:60, t0:0 };
+const SIM = { lat:52.0908, lon:0.1319, r:400, v:60, t0:0, x:0, y:0, alt:457, last:0, live:false };
 function simStep(now) {
-  if (!SIM.t0) SIM.t0 = now;
-  const t = (now - SIM.t0) / 1000, w = SIM.v / SIM.r, a = w * t;
-  const lat = SIM.lat + Math.cos(a) * SIM.r / 110540, lon = SIM.lon + Math.sin(a) * SIM.r / (111320 * Math.cos(SIM.lat * D));
+  if (!SIM.t0) { SIM.t0 = now; SIM.last = now; SIM.x = 0; SIM.y = 0; SIM.alt = 457; }
+  const t = (now - SIM.t0) / 1000, dt = Math.min(.1, (now - SIM.last) / 1000); SIM.last = now;
+  const live = S.oriT > 0 && now - S.oriT < 1500 && S.hdg != null;   // the device's own motion sensors are answering
+  if (live) {
+    // fly where the device points: heading steers, pitch climbs or dives, and speed follows the engine
+    if (!SIM.live) { SIM.live = true; track.length = 0; }
+    const v = 35 + 90 * eng.e, h = S.hdg * D, p = S.pitch * D;
+    SIM.x += Math.sin(h) * Math.cos(p) * v * dt; SIM.y += Math.cos(h) * Math.cos(p) * v * dt;
+    const a0 = SIM.alt; SIM.alt = Math.max(60, Math.min(8000, SIM.alt + Math.sin(p) * v * dt));
+    S.spd = v; S.alt = SIM.alt; S.vs = dt > 0 ? (SIM.alt - a0) / dt : 0; S.crs = S.hdg;
+    if (S.g == null) S.g = 1;
+  } else {
+    // no motion sensors (or permission refused): fly a fixed banked orbit
+    if (SIM.live) { SIM.live = false; SIM.t0 = now; track.length = 0; }
+    const w = SIM.v / SIM.r, a = w * t;
+    SIM.x = Math.sin(a) * SIM.r; SIM.y = Math.cos(a) * SIM.r;
+    S.hdg = norm360(a / D + 90 + Math.sin(t * .7) * 2); S.hdgAbs = true; S.crs = norm360(a / D + 90);
+    S.roll = 42 + Math.sin(t * .5) * 4; S.pitch = Math.sin(t * .25) * 6 + 2;
+    S.spd = SIM.v + Math.sin(t * .3) * 3; S.alt = 457 + Math.sin(t * .2) * 60; S.vs = Math.cos(t * .2) * 12;
+    S.g = 1 / Math.cos(S.roll * D); S.gMax = Math.max(S.gMax, S.g);
+  }
+  const lat = SIM.lat + SIM.y / 110540, lon = SIM.lon + SIM.x / (111320 * Math.cos(SIM.lat * D));
   S.lat = lat; S.lon = lon; S.acc = 5; S.fixT = now;
-  S.hdg = norm360(a / D + 90 + Math.sin(t * .7) * 2); S.hdgAbs = true; S.crs = norm360(a / D + 90);
-  S.roll = 42 + Math.sin(t * .5) * 4; S.pitch = Math.sin(t * .25) * 6 + 2;
-  S.spd = SIM.v + Math.sin(t * .3) * 3; S.alt = 457 + Math.sin(t * .2) * 60; S.vs = Math.cos(t * .2) * 12;
-  S.g = 1 / Math.cos(S.roll * D); S.gMax = Math.max(S.gMax, S.g);
   const tl = track[track.length - 1];
-  if (!tl || distM(lat, lon, tl[0], tl[1]) > 25) { track.push([lat, lon]); if (track.length > 90) track.shift(); }
+  if (!tl || distM(lat, lon, tl[0], tl[1]) > 25) { track.push([lat, lon]); if (track.length > 90) track.shift(); map.dirty = true; if (live) wantRoads(); }
 }
 function demo() {
+  const asks = askMotion();
   S.sim = true; $('start').hidden = true; $('bar').hidden = false; audioInit(); engineStart(); resize();
+  Promise.allSettled(asks).then(() => { if (!S.sim) return;        // refused or absent sensors just leave the fixed orbit running
+    addEventListener('deviceorientationabsolute', onOri); addEventListener('deviceorientation', onOri); addEventListener('devicemotion', onMotion); });
   let started = false;
   const go = () => { if (started || !S.sim) return; started = true; loadRoads(SIM.lat, SIM.lon, 2600); loadWx(SIM.lat, SIM.lon); };
   if (navigator.geolocation) {
