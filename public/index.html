@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>HUD</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+:root{--g:#3dff7a;--f:"Share Tech Mono",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;color:var(--g);font-family:var(--f);
+  -webkit-user-select:none;user-select:none;touch-action:manipulation}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:
+  linear-gradient(#0a1420 0%,#16283a 49.8%,#1d2618 50.2%,#0c1208 100%)}
+#hud{position:fixed;inset:0;width:100%;height:100%;
+  filter:drop-shadow(0 0 1.5px rgba(0,0,0,.9)) drop-shadow(0 0 3px rgba(40,255,120,.45))}
+#safe{position:fixed;inset:0;visibility:hidden;pointer-events:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 6px);display:flex;gap:8px;justify-content:center}
+button{font:14px var(--f);color:var(--g);background:rgba(0,20,8,.35);border:1.5px solid var(--g);
+  border-radius:0;padding:6px 10px;min-width:64px;letter-spacing:.06em;text-shadow:0 0 3px #000}
+button:active{background:var(--g);color:#000}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+  background:rgba(0,8,3,.88);text-align:center;padding:24px}
+#start h1{margin:0;font-size:44px;font-weight:400;letter-spacing:.3em;text-indent:.3em;text-shadow:0 0 12px rgba(61,255,122,.6)}
+#start p{margin:0;max-width:30em;font-size:14px;line-height:1.5;opacity:.85}
+#start .row{display:flex;gap:12px}
+#start button{font-size:18px;padding:12px 22px}
+#note{color:#ffd23d;min-height:1.5em}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="hud"></canvas>
+<div id="safe"></div>
+<div id="bar" hidden>
+  <button id="bUnits">AVN</button>
+  <button id="bCam">CAM</button>
+  <button id="bTgt">TGT OFF</button>
+</div>
+<div id="start">
+  <h1>HUD</h1>
+  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range.</p>
+  <div class="row"><button id="bGo">ENGAGE</button><button id="bSim">DEMO</button></div>
+  <p id="note"></p>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const cv = $('hud'), ctx = cv.getContext('2d'), vid = $('cam');
+const G = '#3dff7a', GD = 'rgba(61,255,122,.5)', FONT = '"Share Tech Mono",ui-monospace,Menlo,Consolas,monospace';
+const D = Math.PI / 180, FOV_LONG = 66;          // assumed camera field of view along the long side, degrees
+let W = 0, H = 0, dpr = 1, u = 1, ppd = 10, safe = {t:0,r:0,b:0,l:0};
+
+/* ---------- state ---------- */
+const S = { hdg:null, hdgAbs:false, pitch:0, roll:0, lat:null, lon:null, alt:null, spd:null, crs:null, acc:null,
+            vs:null, g:null, gMax:1, fixT:0, sim:false, camOn:false, front:false, oriT:0 };
+const warn = { cam:'', gps:'', ori:'' };
+const UNITS = [
+  { name:'AVN',  spd:1.94384, sU:'KT',  alt:3.28084, aU:'FT', vs:196.850, vU:'FPM', vRound:50, aSpan:500, aMin:50, aMaj:100 },
+  { name:'MET',  spd:3.6,     sU:'KMH', alt:1,       aU:'M',  vs:1,       vU:'M/S', vRound:.1, aSpan:200, aMin:10, aMaj:50 },
+  { name:'ROAD', spd:2.23694, sU:'MPH', alt:3.28084, aU:'FT', vs:196.850, vU:'FPM', vRound:50, aSpan:500, aMin:50, aMaj:100 } ];
+let unitIx = 0;
+try { unitIx = (+localStorage.getItem('hud.units') || 0) % 3; } catch (e) {}
+
+/* ---------- helpers ---------- */
+const pad = (n, w) => String(n).padStart(w, '0');
+const norm360 = a => ((a % 360) + 360) % 360;
+const angDiff = (a, b) => ((a - b + 540) % 360) - 180;
+const lerp = (a, b, k) => a + (b - a) * k;
+function text(s, x, y, size, align, base) {
+  ctx.font = (size * u) + 'px ' + FONT; ctx.textAlign = align || 'left'; ctx.textBaseline = base || 'middle';
+  ctx.fillText(s, x, y);
+}
+function line(x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function metres(lat, lon, lat0, lon0) { return [(lon - lon0) * Math.cos(lat0 * D) * 111320, (lat - lat0) * 110540]; }
+function distM(a, b, c, d) { const m = metres(a, b, c, d); return Math.hypot(m[0], m[1]); }
+function dm(v, pos, neg, w) {
+  const a = Math.abs(v), d = Math.floor(a), m = (a - d) * 60;
+  return (v >= 0 ? pos : neg) + pad(d, w) + '\u00b0' + pad(m.toFixed(3), 6) + "'";
+}
+
+/* ---------- layout ---------- */
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  u = Math.max(1, Math.min(1.7, Math.min(W, H) / 390));
+  ppd = Math.max(W, H) / FOV_LONG;
+  const cs = getComputedStyle($('safe'));
+  safe = { t:parseFloat(cs.paddingTop)||0, r:parseFloat(cs.paddingRight)||0, b:parseFloat(cs.paddingBottom)||0, l:parseFloat(cs.paddingLeft)||0 };
+  map.dirty = true;
+}
+addEventListener('resize', resize);
+addEventListener('orientationchange', () => setTimeout(resize, 250));
+
+/* ---------- orientation: heading, pitch and roll of the camera's line of sight ---------- */
+function screenAngle() {
+  if (typeof window.orientation === 'number') return window.orientation;
+  return (screen.orientation && screen.orientation.angle) || 0;
+}
+let gotAbs = false;
+function onOri(e) {
+  if (e.beta == null || e.gamma == null) return;
+  const abs = e.type === 'deviceorientationabsolute' || e.absolute === true;
+  if (abs) gotAbs = true; else if (gotAbs && e.webkitCompassHeading == null) return;
+  const a = (e.alpha || 0) * D, b = e.beta * D, g = e.gamma * D, th = screenAngle() * D;
+  const cX = Math.cos(b), sX = Math.sin(b), cY = Math.cos(g), sY = Math.sin(g), cZ = Math.cos(a), sZ = Math.sin(a);
+  // device -> earth (x east, y north, z up)
+  const m11 = cZ*cY - sZ*sX*sY, m12 = -cX*sZ, m13 = cY*sZ*sX + cZ*sY,
+        m21 = cY*sZ + cZ*sX*sY, m22 = cZ*cX,  m23 = sZ*sY - cZ*cY*sX,
+        m31 = -cX*sY,           m32 = sX,     m33 = cX*cY;
+  const fx = -m13, fy = -m23, fz = -m33;                       // camera looks along device -Z
+  const ux = Math.sin(th), uy = Math.cos(th);                  // screen up, in device axes
+  const upZ = m31*ux + m32*uy, rightZ = m31*uy - m32*ux;       // earth-up component of screen up / screen right
+  const pitch = Math.asin(Math.max(-1, Math.min(1, fz))) / D;
+  const roll = Math.atan2(-rightZ, upZ) / D;
+  let h = null, isAbs = false;
+  if (typeof e.webkitCompassHeading === 'number' && e.webkitCompassHeading >= 0) { h = e.webkitCompassHeading + screenAngle(); isAbs = true; }
+  else if (Math.abs(fz) < 0.985) { h = Math.atan2(fx, fy) / D; isAbs = abs; }
+  S.pitch = lerp(S.pitch, pitch, .35);
+  S.roll += angDiff(roll, S.roll) * .35;
+  if (h != null) { h = norm360(h); S.hdg = S.hdg == null ? h : norm360(S.hdg + angDiff(h, S.hdg) * .25); S.hdgAbs = isAbs; }
+  S.oriT = performance.now();
+}
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity; if (!a || a.x == null) return;
+  const g = Math.hypot(a.x, a.y, a.z) / 9.80665;
+  S.g = S.g == null ? g : lerp(S.g, g, .2);
+  if (S.g > S.gMax) S.gMax = S.g;
+}
+
+/* ---------- location ---------- */
+const altHist = [], track = [];
+let lastFix = null;
+function onFix(p) {
+  const c = p.coords, t = p.timestamp || Date.now();
+  let spd = (typeof c.speed === 'number' && c.speed >= 0) ? c.speed : null;
+  let crs = (typeof c.heading === 'number' && !isNaN(c.heading)) ? c.heading : null;
+  if (lastFix && (spd == null || crs == null)) {
+    const m = metres(c.latitude, c.longitude, lastFix.lat, lastFix.lon), dt = (t - lastFix.t) / 1000, d = Math.hypot(m[0], m[1]);
+    if (dt > .3) {
+      if (spd == null) spd = d > c.accuracy * .3 ? d / dt : 0;
+      if (crs == null && d > 3) crs = norm360(Math.atan2(m[0], m[1]) / D);
+    }
+  }
+  S.lat = c.latitude; S.lon = c.longitude; S.acc = c.accuracy; S.fixT = performance.now();
+  S.spd = spd == null ? S.spd : (S.spd == null ? spd : lerp(S.spd, spd, .5));
+  if (crs != null && spd > 1) S.crs = crs;
+  if (typeof c.altitude === 'number') {
+    S.alt = S.alt == null ? c.altitude : lerp(S.alt, c.altitude, .5);
+    altHist.push({ t: t / 1000, a: c.altitude });
+    while (altHist.length && t / 1000 - altHist[0].t > 10) altHist.shift();
+    const n = altHist.length;
+    if (n >= 3 && altHist[n-1].t - altHist[0].t >= 3) {          // least-squares slope over the last 10 s
+      let st = 0, sa = 0, stt = 0, sta = 0;
+      for (const q of altHist) { const x = q.t - altHist[0].t; st += x; sa += q.a; stt += x*x; sta += x*q.a; }
+      const den = n * stt - st * st;
+      if (den > 1e-6) { const v = (n * sta - st * sa) / den; S.vs = S.vs == null ? v : lerp(S.vs, v, .4); }
+    }
+  }
+  lastFix = { lat: c.latitude, lon: c.longitude, t };
+  const tl = track[track.length - 1];
+  if (!tl || distM(S.lat, S.lon, tl[0], tl[1]) > 5) { track.push([S.lat, S.lon]); if (track.length > 600) track.shift(); map.dirty = true; }
+  warn.gps = '';
+  wantRoads();
+}
+function onFixErr(e) { warn.gps = e.code === 1 ? 'GPS DENIED' : 'NO GPS'; }
+
+/* ---------- vector map (OpenStreetMap roads via Overpass) ---------- */
+const map = { ways:[], c:null, rad:0, busy:false, failT:0, loadT:0, ranges:[250,500,1000,2000], rix:1, dirty:true,
+              drawn:null, off:document.createElement('canvas'), hit:null, state:'' };
+const MAJOR = /^(motorway|trunk|primary|secondary|tertiary)/;
+const MINOR_SKIP = /^(footway|path|steps|service|cycleway|bridleway|track|pedestrian|corridor|proposed|construction)/;
+function wantRoads() {
+  if (S.lat == null || map.busy) return;
+  const range = map.ranges[map.rix], now = Date.now();
+  if (map.c && distM(S.lat, S.lon, map.c[0], map.c[1]) + range <= map.rad) return;
+  if (now - map.failT < 30000 || now - map.loadT < 8000) return;
+  loadRoads(S.lat, S.lon, Math.min(3000, Math.max(1200, range * 1.6)));
+}
+async function loadRoads(lat, lon, rad) {
+  map.busy = true; map.state = 'MAP LOADING';
+  try {
+    const q = `[out:json][timeout:15];(way(around:${rad|0},${lat.toFixed(5)},${lon.toFixed(5)})[highway];way(around:${rad|0},${lat.toFixed(5)},${lon.toFixed(5)})[railway=rail];);out geom;`;
+    const r = await fetch('https://overpass-api.de/api/interpreter', { method:'POST',
+      headers:{ 'Content-Type':'application/x-www-form-urlencoded' }, body:'data=' + encodeURIComponent(q) });
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    map.ways = j.elements.filter(e => e.geometry && e.geometry.length > 1).map(e => {
+      const hw = (e.tags && e.tags.highway) || '', pts = new Float32Array(e.geometry.length * 2);
+      e.geometry.forEach((p, i) => { const m = metres(p.lat, p.lon, lat, lon); pts[i*2] = m[0]; pts[i*2+1] = m[1]; });
+      return { k: !hw ? 2 : MAJOR.test(hw) ? 0 : MINOR_SKIP.test(hw) ? 3 : 1, pts };
+    });
+    map.c = [lat, lon]; map.rad = rad; map.loadT = Date.now(); map.state = ''; map.dirty = true;
+  } catch (e) { map.failT = Date.now(); map.state = map.c ? '' : 'NO MAP DATA'; }
+  map.busy = false;
+}
+function renderMap(r) {
+  const o = map.off, size = Math.round(2 * r * dpr), range = map.ranges[map.rix];
+  o.width = o.height = size;
+  const c = o.getContext('2d'); c.translate(size / 2, size / 2);
+  const s = (size / 2) / range; c.strokeStyle = G; c.lineCap = 'round'; c.lineJoin = 'round';
+  if (map.c) {
+    const own = metres(S.lat, S.lon, map.c[0], map.c[1]);
+    for (const w of map.ways) {
+      if (w.k === 3 && range > 500) continue;
+      c.globalAlpha = w.k === 0 ? 1 : w.k === 3 ? .35 : .6;
+      c.lineWidth = (w.k === 0 ? 2 : 1) * dpr * u;
+      c.setLineDash(w.k === 2 ? [4 * dpr, 3 * dpr] : []);
+      c.beginPath();
+      for (let i = 0; i < w.pts.length; i += 2) {
+        const x = (w.pts[i] - own[0]) * s, y = -(w.pts[i+1] - own[1]) * s;
+        i ? c.lineTo(x, y) : c.moveTo(x, y);
+      }
+      c.stroke();
+    }
+  }
+  if (track.length > 1) {                                        // breadcrumb trail
+    c.globalAlpha = 1; c.setLineDash([1.5 * dpr, 4 * dpr]); c.lineWidth = 2 * dpr * u; c.beginPath();
+    track.forEach((p, i) => { const m = metres(p[0], p[1], S.lat, S.lon); i ? c.lineTo(m[0]*s, -m[1]*s) : c.moveTo(m[0]*s, -m[1]*s); });
+    c.stroke();
+  }
+  map.drawn = { lat:S.lat, lon:S.lon }; map.dirty = false;
+}
+function drawMap() {
+  const land = W > H, r = Math.min(64 * u, H * .17), range = map.ranges[map.rix];
+  const cx = safe.l + 24 * u + r, cy = H - safe.b - 56 - r - 30 * u;
+  map.hit = { x:cx, y:cy, r:r + 10 };
+  if (S.lat != null) {
+    if (map.dirty || !map.drawn || distM(S.lat, S.lon, map.drawn.lat, map.drawn.lon) > range / 80) renderMap(r);
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.clip();
+    ctx.translate(cx, cy); ctx.rotate(-(S.hdg || 0) * D);
+    ctx.drawImage(map.off, -r, -r, 2 * r, 2 * r); ctx.restore();
+  }
+  ctx.lineWidth = 1.4 * u; ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+  ctx.save(); ctx.setLineDash([2 * u, 5 * u]); ctx.globalAlpha = .7; ctx.beginPath(); ctx.arc(cx, cy, r / 2, 0, 7); ctx.stroke(); ctx.restore();
+  // own ship
+  ctx.beginPath(); ctx.moveTo(cx, cy - 7 * u); ctx.lineTo(cx + 5 * u, cy + 6 * u); ctx.lineTo(cx, cy + 3 * u); ctx.lineTo(cx - 5 * u, cy + 6 * u); ctx.closePath(); ctx.stroke();
+  // north marker rides the rim
+  const na = -(S.hdg || 0) * D, nx = cx + Math.sin(na) * (r + 9 * u), ny = cy - Math.cos(na) * (r + 9 * u);
+  text('N', nx, ny, 12, 'center');
+  line(cx + Math.sin(na) * (r - 5 * u), cy - Math.cos(na) * (r - 5 * u), cx + Math.sin(na) * r, cy - Math.cos(na) * r);
+  text((range >= 1000 ? range / 1000 + 'KM' : range + 'M') + (map.state ? '  ' + map.state : ''), cx - r, cy + r + 25 * u, 10);
+  ctx.save(); ctx.globalAlpha = .6; text('\u00a9OSM', cx + r, cy + r + 25 * u, 8, 'right'); ctx.restore();
+}
+cv.addEventListener('click', e => {
+  if (map.hit && Math.hypot(e.clientX - map.hit.x, e.clientY - map.hit.y) < map.hit.r) {
+    map.rix = (map.rix + 1) % map.ranges.length; map.dirty = true; wantRoads();
+  }
+});
+
+/* ---------- face tracking (runs on the device; boxes only, nobody is identified) ---------- */
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const tgt = { on:false, state:'OFF', det:null, faces:[], lastT:0 };
+async function toggleTgt() {
+  if (tgt.state === 'LOADING') return;
+  if (tgt.on) { tgt.on = false; tgt.faces = []; tgt.state = 'OFF'; return label(); }
+  if (!tgt.det) {
+    tgt.state = 'LOADING'; label();
+    try {
+      const v = await import(MP + '/vision_bundle.mjs');
+      const fs = await v.FilesetResolver.forVisionTasks(MP + '/wasm');
+      const opt = d => ({ baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite', delegate:d },
+                          runningMode:'VIDEO', minDetectionConfidence:.5 });
+      try { tgt.det = await v.FaceDetector.createFromOptions(fs, opt('GPU')); }
+      catch (e) { tgt.det = await v.FaceDetector.createFromOptions(fs, opt('CPU')); }
+    } catch (e) { console.warn(e); tgt.state = 'FAIL'; return label(); }
+  }
+  tgt.on = true; tgt.state = 'ON'; label();
+  function label() { $('bTgt').textContent = 'TGT ' + tgt.state; }
+}
+function detectFaces(now) {
+  if (!tgt.on || !tgt.det || !S.camOn || vid.readyState < 2 || now - tgt.lastT < 90) return;
+  tgt.lastT = now;
+  let res; try { res = tgt.det.detectForVideo(vid, now); } catch (e) { return; }
+  const vw = vid.videoWidth, vh = vid.videoHeight, sc = Math.max(W / vw, H / vh), ox = (W - vw * sc) / 2, oy = (H - vh * sc) / 2;
+  const fresh = (res.detections || []).map(d => {
+    const b = d.boundingBox; let x = ox + b.originX * sc; const w = b.width * sc;
+    if (S.front) x = W - x - w;
+    return { x, y: oy + b.originY * sc, w, h: b.height * sc };
+  });
+  for (const f of fresh) {                                       // ease towards the nearest previous box
+    let best = null, bd = 1e9;
+    for (const p of tgt.faces) { const d = Math.hypot(p.x + p.w/2 - f.x - f.w/2, p.y + p.h/2 - f.y - f.h/2); if (d < bd) { bd = d; best = p; } }
+    if (best && bd < f.w) { f.x = lerp(best.x, f.x, .6); f.y = lerp(best.y, f.y, .6); f.w = lerp(best.w, f.w, .6); f.h = lerp(best.h, f.h, .6); }
+  }
+  tgt.faces = fresh.sort((a, b) => a.x - b.x);
+}
+function drawFaces() {
+  const focal = ppd * 180 / Math.PI;
+  tgt.faces.forEach((f, i) => {
+    const k = Math.min(f.w, f.h) * .28, x2 = f.x + f.w, y2 = f.y + f.h;
+    ctx.beginPath();
+    ctx.moveTo(f.x, f.y + k); ctx.lineTo(f.x, f.y); ctx.lineTo(f.x + k, f.y);
+    ctx.moveTo(x2 - k, f.y); ctx.lineTo(x2, f.y); ctx.lineTo(x2, f.y + k);
+    ctx.moveTo(x2, y2 - k); ctx.lineTo(x2, y2); ctx.lineTo(x2 - k, y2);
+    ctx.moveTo(f.x + k, y2); ctx.lineTo(f.x, y2); ctx.lineTo(f.x, y2 - k);
+    ctx.stroke();
+    text('TGT ' + (i + 1), f.x, f.y - 8 * u, 11);
+    text('~' + (0.16 * focal / f.w).toFixed(1) + 'M', x2, y2 + 9 * u, 11, 'right');
+  });
+}
+
+/* ---------- drawing ---------- */
+function headingTape() {
+  const y = safe.t + 6 * u, cx = W / 2, w = Math.min(W - safe.l - safe.r - 20 * u, 560 * u), h = S.hdg;
+  if (h != null) {
+    const span = w / ppd, step = ppd * 10 < 40 * u ? 30 : 10;
+    ctx.save(); ctx.beginPath(); ctx.rect(cx - w / 2, y, w, 34 * u); ctx.clip();
+    for (let d = Math.floor((h - span / 2) / 5) * 5; d <= h + span / 2; d += 5) {
+      const x = cx + (d - h) * ppd, dd = norm360(d), major = dd % 10 === 0;
+      line(x, y + 20 * u, x, y + (major ? 30 : 25) * u);
+      if (dd % step === 0) text(dd % 90 === 0 ? 'NESW'[dd / 90] : pad(dd / 10, 2), x, y + 9 * u, dd % 90 === 0 ? 16 : 13, 'center');
+    }
+    if (S.crs != null && S.spd > 1) {                             // ground-track diamond
+      const x = cx + angDiff(S.crs, h) * ppd, yy = y + 25 * u, k = 4 * u;
+      ctx.beginPath(); ctx.moveTo(x, yy - k); ctx.lineTo(x + k, yy); ctx.lineTo(x, yy + k); ctx.lineTo(x - k, yy); ctx.closePath(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  const cy = y + 33 * u;
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx - 6 * u, cy + 8 * u); ctx.lineTo(cx + 6 * u, cy + 8 * u); ctx.closePath(); ctx.stroke();
+  ctx.strokeRect(cx - 30 * u, cy + 10 * u, 60 * u, 22 * u);
+  text(h == null ? '---' : pad(Math.round(h) % 360, 3) + '\u00b0', cx, cy + 21.5 * u, 17, 'center');
+  return cy + 34 * u;
+}
+function vTape(x, cy, h, val, minor, major, span, dir, title, noNeg) {
+  const bw = (dir < 0 ? 56 : 68) * u;
+  ctx.save(); ctx.beginPath(); ctx.rect(dir < 0 ? x - bw - 6 * u : x - 2, cy - h / 2, bw + 8 * u, h); ctx.clip();
+  line(x, cy - h / 2, x, cy + h / 2);
+  if (val != null) {
+    const k = h / span;
+    for (let v = Math.floor((val - span / 2) / minor) * minor; v <= val + span / 2; v += minor) {
+      if (noNeg && v < 0) continue;
+      const yy = cy - (v - val) * k, maj = Math.round(v / minor) % Math.round(major / minor) === 0;
+      line(x, yy, x + dir * (maj ? 10 : 5) * u, yy);
+      if (maj && Math.abs(yy - cy) > 19 * u) text(String(v), x + dir * 14 * u, yy, 11, dir < 0 ? 'right' : 'left');
+    }
+  }
+  ctx.restore();
+  const bx = dir < 0 ? x - 6 * u - bw : x + 6 * u;
+  ctx.strokeRect(bx, cy - 12 * u, bw, 24 * u);
+  ctx.beginPath(); ctx.moveTo(x + dir * 6 * u, cy - 4 * u); ctx.lineTo(x + dir * 1.5 * u, cy); ctx.lineTo(x + dir * 6 * u, cy + 4 * u); ctx.stroke();
+  text(val == null ? '---' : String(Math.round(val)), bx + bw / 2, cy + .5 * u, 17, 'center');
+  text(title, x, cy - h / 2 - 9 * u, 10, dir < 0 ? 'right' : 'left');
+}
+function ladder(cx, cy, lw, lh) {
+  ctx.save(); ctx.beginPath(); ctx.rect(cx - lw * 1.7, cy - lh, lw * 3.4, lh * 2); ctx.clip();
+  ctx.translate(cx, cy); ctx.rotate(-S.roll * D); ctx.translate(0, S.pitch * ppd);
+  const reach = lh / ppd + 6, gap = lw * .32;
+  for (let d = Math.ceil((S.pitch - reach) / 5) * 5; d <= S.pitch + reach; d += 5) {
+    if (d < -90 || d > 90) continue;
+    const y = -d * ppd;
+    if (d === 0) { line(-lw * 1.6, y, -gap, y); line(gap, y, lw * 1.6, y); continue; }
+    const len = lw * (d % 10 === 0 ? 1 : .75), tk = (d > 0 ? 6 : -6) * u;
+    ctx.setLineDash(d < 0 ? [7 * u, 5 * u] : []);
+    for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s * gap, y); ctx.lineTo(s * len, y); ctx.stroke(); }
+    ctx.setLineDash([]);
+    for (const s of [-1, 1]) { line(s * len, y, s * len, y + tk); text(String(Math.abs(d)), s * (len + 5 * u), y, 11, s < 0 ? 'right' : 'left'); }
+  }
+  ctx.restore();
+  // fixed aircraft symbol
+  const r = 6 * u;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+  line(cx - r, cy, cx - r - 14 * u, cy); line(cx + r, cy, cx + r + 14 * u, cy); line(cx, cy - r, cx, cy - r - 8 * u);
+}
+function dataBlock() {
+  const x = W - safe.r - 12 * u, lh = 15 * u, now = new Date(), rows = [];
+  rows.push(S.lat == null ? 'LAT --\u00b0--.---\'' : dm(S.lat, 'N', 'S', 2));
+  rows.push(S.lon == null ? 'LON ---\u00b0--.---\'' : dm(S.lon, 'E', 'W', 3));
+  rows.push(pad(now.getHours(), 2) + ':' + pad(now.getMinutes(), 2) + ':' + pad(now.getSeconds(), 2) + ' L');
+  rows.push(pad(now.getUTCHours(), 2) + ':' + pad(now.getUTCMinutes(), 2) + ':' + pad(now.getUTCSeconds(), 2) + ' Z');
+  rows.push(S.acc == null ? 'GPS ---' : 'GPS \u00b1' + Math.round(S.acc) + 'M');
+  if (S.g != null) rows.push('G ' + S.g.toFixed(1) + '  MAX ' + S.gMax.toFixed(1));
+  let y = H - safe.b - 56 - rows.length * lh;
+  for (const r of rows) { text(r, x, y, 12.5, 'right'); y += lh; }
+}
+function frame(now) {
+  if (S.sim) simStep(now);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = G; ctx.fillStyle = G; ctx.lineWidth = 1.4 * u; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const U = UNITS[unitIx], land = W > H, topEnd = headingTape();
+  const cy = land ? Math.max(H * .5, topEnd + H * .2) : H * .42;
+  const tapeH = Math.min(land ? H * .42 : H * .3, 260 * u);
+  const xl = land ? W * .23 : safe.l + 64 * u, xr = land ? W * .77 : W - safe.r - 76 * u;
+  ladder(W / 2, cy, (xr - xl) * (land ? .22 : .2), tapeH * .62);
+  // speed
+  const spd = S.spd == null ? null : S.spd * U.spd;
+  vTape(xl, cy, tapeH, spd, 5, 10, 50, -1, 'GS ' + U.sU, true);
+  if (S.crs != null && S.spd > 1) text('TRK ' + pad(Math.round(S.crs) % 360, 3), xl, cy + tapeH / 2 + 12 * u, 11, 'right');
+  // altitude and vertical speed
+  const alt = S.alt == null ? null : S.alt * U.alt;
+  vTape(xr, cy, tapeH, alt, U.aMin, U.aMaj, U.aSpan, 1, 'ALT ' + U.aU, false);
+  const vy = cy + tapeH / 2 + 12 * u;
+  if (S.vs == null) text('VS ---', xr, vy, 11);
+  else {
+    const v = Math.round(S.vs * U.vs / U.vRound) * U.vRound, k = 4.5 * u, s = v > 0 ? -1 : 1;
+    if (v !== 0) { ctx.beginPath(); ctx.moveTo(xr + k, vy + s * k); ctx.lineTo(xr, vy - s * k); ctx.lineTo(xr + 2 * k, vy - s * k); ctx.closePath(); ctx.fill(); }
+    text((v > 0 ? '+' : '') + (U.vRound < 1 ? v.toFixed(1) : v) + ' ' + U.vU, xr + (v !== 0 ? 13 * u : 0), vy, 11);
+  }
+  detectFaces(now); if (tgt.on) drawFaces();
+  drawMap(); dataBlock();
+  // cautions
+  const stale = S.fixT && now - S.fixT > 8000;
+  const ws = [S.sim ? 'SIM' : '', warn.cam, warn.gps || (stale ? 'GPS STALE' : ''), warn.ori || (S.hdg != null && !S.hdgAbs ? 'HDG REL' : '')].filter(Boolean);
+  if (ws.length && Math.floor(now / 500) % 4) { let y = topEnd + 10 * u; for (const w of ws) { text(w, safe.l + 12 * u, y, 12); y += 15 * u; } }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- start-up ---------- */
+async function startCam() {
+  if (vid.srcObject) { vid.srcObject.getTracks().forEach(t => t.stop()); vid.srcObject = null; }
+  try {
+    if (!navigator.mediaDevices) throw new Error('no camera API');
+    const st = await navigator.mediaDevices.getUserMedia({ audio:false,
+      video:{ facingMode:{ ideal: S.front ? 'user' : 'environment' }, width:{ ideal:1920 }, height:{ ideal:1080 } } });
+    vid.srcObject = st; vid.style.transform = S.front ? 'scaleX(-1)' : ''; await vid.play().catch(() => {});
+    S.camOn = true; warn.cam = '';
+  } catch (e) { S.camOn = false; warn.cam = e && e.name === 'NotAllowedError' ? 'CAM DENIED' : 'NO CAM'; }
+}
+let wake = null;
+async function keepAwake() { try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('start').hidden) keepAwake(); });
+
+async function engage() {
+  // motion permission must be requested straight from the tap (iOS)
+  const asks = [];
+  try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) asks.push(DeviceOrientationEvent.requestPermission()); } catch (e) {}
+  try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) asks.push(DeviceMotionEvent.requestPermission()); } catch (e) {}
+  $('start').hidden = true; $('bar').hidden = false;
+  const res = await Promise.allSettled(asks);
+  if (res.some(r => r.status === 'rejected' || r.value === 'denied')) warn.ori = 'MOTION DENIED';
+  addEventListener('deviceorientationabsolute', onOri);
+  addEventListener('deviceorientation', onOri);
+  addEventListener('devicemotion', onMotion);
+  setTimeout(() => { if (!S.oriT && !warn.ori) warn.ori = 'NO COMPASS'; }, 3000);
+  if (navigator.geolocation) navigator.geolocation.watchPosition(onFix, onFixErr, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
+  else warn.gps = 'NO GPS';
+  keepAwake();
+  await startCam();
+}
+
+/* ---------- demo: a made-up orbit so the display can be tried at a desk ---------- */
+const SIM = { lat:52.0908, lon:0.1319, r:400, v:60, t0:0 };
+function simStep(now) {
+  if (!SIM.t0) SIM.t0 = now;
+  const t = (now - SIM.t0) / 1000, w = SIM.v / SIM.r, a = w * t;
+  const lat = SIM.lat + Math.cos(a) * SIM.r / 110540, lon = SIM.lon + Math.sin(a) * SIM.r / (111320 * Math.cos(SIM.lat * D));
+  S.lat = lat; S.lon = lon; S.acc = 5; S.fixT = now;
+  S.hdg = norm360(a / D + 90 + Math.sin(t * .7) * 2); S.hdgAbs = true; S.crs = norm360(a / D + 90);
+  S.roll = 42 + Math.sin(t * .5) * 4; S.pitch = Math.sin(t * .25) * 6 + 2;
+  S.spd = SIM.v + Math.sin(t * .3) * 3; S.alt = 457 + Math.sin(t * .2) * 60; S.vs = Math.cos(t * .2) * 12;
+  S.g = 1 / Math.cos(S.roll * D); S.gMax = Math.max(S.gMax, S.g);
+  const tl = track[track.length - 1];
+  if (!tl || distM(lat, lon, tl[0], tl[1]) > 25) { track.push([lat, lon]); if (track.length > 90) track.shift(); }
+}
+function demo() {
+  S.sim = true; $('start').hidden = true; $('bar').hidden = false;
+  loadRoads(SIM.lat, SIM.lon, 2600);
+}
+
+$('bGo').onclick = engage;
+$('bSim').onclick = demo;
+$('bUnits').onclick = () => { unitIx = (unitIx + 1) % UNITS.length; $('bUnits').textContent = UNITS[unitIx].name; try { localStorage.setItem('hud.units', unitIx); } catch (e) {} };
+$('bCam').onclick = () => { if (S.sim) return; S.front = !S.front; tgt.faces = []; startCam(); };
+$('bTgt').onclick = toggleTgt;
+$('bUnits').textContent = UNITS[unitIx].name;
+if (!window.isSecureContext) $('note').textContent = 'Camera and location only work when this page is served over https.';
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

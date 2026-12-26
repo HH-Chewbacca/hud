@@ -1,0 +1,6 @@
+{
+  // Static site served by Cloudflare Workers: everything in ./public is published as-is.
+  "name": "hud",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" }
+}
