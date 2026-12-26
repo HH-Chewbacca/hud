@@ -793,12 +793,30 @@ function skyStep(now) {
 
 /* ---------- sound (synthesised, no audio files) ---------- */
 let AC = null, noiseBuf = null, master = null, sndOn = true;
+let hush = null;
+function audioSession() {
+  // iPhone and iPad mute this kind of sound when the device is in silent mode. Asking for the "playback"
+  // session, or (on older systems) keeping a silent media clip playing, makes it behave like a video's sound.
+  try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; } } catch (e) {}
+  if (hush) { hush.play().catch(() => {}); return; }
+  try {
+    const n = 2205, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 22050, true); v.setUint32(28, 44100, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+    hush = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); hush.loop = true; hush.setAttribute('playsinline', ''); hush.play().catch(() => {});
+  } catch (e) {}
+}
+function audioWake() { if (AC && AC.state !== 'running') AC.resume().catch(() => {}); }
+['touchend', 'click'].forEach(n => addEventListener(n, audioWake, true));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) audioWake(); });
 function audioInit() {
-  if (AC) { AC.resume(); return; }
+  audioSession();
+  if (AC) { audioWake(); return; }
   try {
     AC = new (window.AudioContext || window.webkitAudioContext)();
     noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    audioWake();
     const comp = AC.createDynamicsCompressor(); master = AC.createGain(); master.gain.value = .9; master.connect(comp); comp.connect(AC.destination);
   } catch (e) { AC = null; }
 }
@@ -883,7 +901,7 @@ function exitToMenu() {
   warn.cam = warn.gps = warn.ori = ''; SIM.t0 = 0; SIM.live = false; gotAbs = false; lastFix = null; track.length = 0; altHist.length = 0;
   shots.length = 0; parts.length = 0; gun.on = false; ripple.n = 0; glare = 0; shake = 0;
   tgt.on = false; tgt.objs = []; tgt.lock = null; tgt.state = 'OFF'; $('bTgt').textContent = 'TGT OFF';
-  engineStop();
+  engineStop(); if (hush) hush.pause();
   if (wake) { try { wake.release(); } catch (e) {} wake = null; }
   $('bar').hidden = true; $('start').hidden = false; map.dirty = true;
 }
