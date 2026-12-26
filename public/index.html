@@ -15,15 +15,21 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:#000;overflow:hidden;color:var(--g);font-family:var(--f);
   -webkit-user-select:none;user-select:none;touch-action:manipulation}
-#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:
+#view{position:fixed;inset:0;will-change:transform}
+#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:
   linear-gradient(#0a1420 0%,#16283a 49.8%,#1d2618 50.2%,#0c1208 100%)}
-#hud{position:fixed;inset:0;width:100%;height:100%;
+#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#hud{position:absolute;inset:0;width:100%;height:100%;
   filter:drop-shadow(0 0 1.5px rgba(0,0,0,.9)) drop-shadow(0 0 3px rgba(40,255,120,.45))}
 #safe{position:fixed;inset:0;visibility:hidden;pointer-events:none;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 6px);display:flex;gap:8px;justify-content:center}
+#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 6px);display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#bar .br{flex-basis:100%;height:0}
+@media (orientation:landscape){#bar .br{display:none}}
+button.w{color:#ffb43d;border-color:#ffb43d;min-width:86px;touch-action:none;-webkit-touch-callout:none}
+button.w:active,button.w.on{background:#ffb43d;color:#000}
 button{font:14px var(--f);color:var(--g);background:rgba(0,20,8,.35);border:1.5px solid var(--g);
-  border-radius:0;padding:6px 10px;min-width:64px;letter-spacing:.06em;text-shadow:0 0 3px #000}
+  border-radius:0;padding:6px 7px;min-width:52px;letter-spacing:.04em;text-shadow:0 0 3px #000}
 button:active{background:var(--g);color:#000}
 #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
   background:rgba(0,8,3,.88);text-align:center;padding:24px}
@@ -36,17 +42,26 @@ button:active{background:var(--g);color:#000}
 </style>
 </head>
 <body>
-<video id="cam" playsinline muted autoplay></video>
-<canvas id="hud"></canvas>
+<div id="view">
+  <video id="cam" playsinline muted autoplay></video>
+  <canvas id="fx"></canvas>
+  <canvas id="hud"></canvas>
+</div>
 <div id="safe"></div>
 <div id="bar" hidden>
+  <button id="bGun" class="w">GUN</button>
+  <button id="bRkt" class="w">RKT</button>
+  <button id="bAim" class="w">AIM-9</button>
+  <i class="br"></i>
   <button id="bUnits">AVN</button>
   <button id="bCam">CAM</button>
   <button id="bTgt">TGT OFF</button>
+  <button id="bSnd">SND ON</button>
+  <button id="bExit">EXIT</button>
 </div>
 <div id="start">
   <h1>HUD</h1>
-  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range.</p>
+  <p>Hold the device up and look through it. Allow camera, location and motion when asked. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
   <div class="row"><button id="bGo">ENGAGE</button><button id="bSim">DEMO</button></div>
   <p id="note"></p>
 </div>
@@ -57,7 +72,7 @@ const $ = id => document.getElementById(id);
 const cv = $('hud'), ctx = cv.getContext('2d'), vid = $('cam');
 const G = '#3dff7a', GD = 'rgba(61,255,122,.5)', FONT = '"Share Tech Mono",ui-monospace,Menlo,Consolas,monospace';
 const D = Math.PI / 180, FOV_LONG = 66;          // assumed camera field of view along the long side, degrees
-let W = 0, H = 0, dpr = 1, u = 1, ppd = 10, safe = {t:0,r:0,b:0,l:0};
+let W = 0, H = 0, dpr = 1, u = 1, ppd = 10, safe = {t:0,r:0,b:0,l:0}, BAR = 56;
 
 /* ---------- state ---------- */
 const S = { hdg:null, hdgAbs:false, pitch:0, roll:0, lat:null, lon:null, alt:null, spd:null, crs:null, acc:null,
@@ -96,6 +111,8 @@ function resize() {
   ppd = Math.max(W, H) / FOV_LONG;
   const cs = getComputedStyle($('safe'));
   safe = { t:parseFloat(cs.paddingTop)||0, r:parseFloat(cs.paddingRight)||0, b:parseFloat(cs.paddingBottom)||0, l:parseFloat(cs.paddingLeft)||0 };
+  BAR = ($('bar').offsetHeight || 36) + 18;
+  fxResize();
   map.dirty = true;
 }
 addEventListener('resize', resize);
@@ -232,7 +249,7 @@ function renderMap(r) {
 }
 function drawMap() {
   const land = W > H, r = Math.min(64 * u, H * .17), range = map.ranges[map.rix];
-  const cx = safe.l + 24 * u + r, cy = H - safe.b - 56 - r - 30 * u;
+  const cx = safe.l + 24 * u + r, cy = H - safe.b - BAR - r - 30 * u;
   map.hit = { x:cx, y:cy, r:r + 10 };
   if (S.lat != null) {
     if (map.dirty || !map.drawn || distM(S.lat, S.lon, map.drawn.lat, map.drawn.lon) > range / 80) renderMap(r);
@@ -309,6 +326,301 @@ function drawFaces() {
   });
 }
 
+
+/* ---------- weapons simulation: effects drawn over the camera, fixed in the world as you pan ---------- */
+const fx = $('fx'), fc = fx.getContext('2d'), view = $('view');
+const bore = { x:0, y:0 }, call = { s:'', t:0 }, GROUND = -1.7;
+let lastEng = 0;
+let fdpr = 1, focal = 700, shake = 0, glare = 0, lastFx = 0, shook = false, muzzle = 0;
+const shots = [], parts = [], gun = { on:false, acc:0 }, ripple = { n:0, acc:0 };
+const FULL = { gun:511, rkt:38, aim:4 }, stores = Object.assign({}, FULL), rearm = {};
+const rnd = (a, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a), rs = () => Math.random() * 2 - 1;
+const vadd = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vlen = a => Math.hypot(a[0], a[1], a[2]);
+const cam3 = { R:[1,0,0], U:[0,0,1], F:[0,1,0] };
+function fxResize() { fdpr = Math.min(dpr, 2); fx.width = Math.round(W * fdpr); fx.height = Math.round(H * fdpr); focal = ppd * 180 / Math.PI; }
+function basis() {                                               // camera axes in the world (east, north, up)
+  const h = (S.hdg || 0) * D, p = S.pitch * D, r = S.roll * D, sh = Math.sin(h), ch = Math.cos(h), sp = Math.sin(p), cp = Math.cos(p), sr = Math.sin(r), cr = Math.cos(r);
+  const F = [sh * cp, ch * cp, sp], R0 = [ch, -sh, 0], U0 = [-sh * sp, -ch * sp, cp];
+  cam3.F = F; cam3.R = vadd([R0[0] * cr, R0[1] * cr, 0], U0, -sr); cam3.U = vadd([U0[0] * cr, U0[1] * cr, U0[2] * cr], R0, sr);
+}
+function wpos(x, y, z) { const c = cam3; return [c.R[0]*x + c.U[0]*y + c.F[0]*z, c.R[1]*x + c.U[1]*y + c.F[1]*z, c.R[2]*x + c.U[2]*y + c.F[2]*z]; }
+function proj(p) { const z = vdot(p, cam3.F); if (z < .6) return null; const k = focal / z; return [bore.x + vdot(p, cam3.R) * k, bore.y - vdot(p, cam3.U) * k, z, k]; }
+
+/* sprites: lumpy smoke puffs shaded light-above / dark-below, and soft fire glows */
+function puffSprite(rgb) {
+  const c = document.createElement('canvas'); c.width = c.height = 96; const g = c.getContext('2d');
+  for (let i = 0; i < 18; i++) {
+    const a = rnd(6.283), d = rnd(19), x = 48 + Math.cos(a) * d, y = 48 + Math.sin(a) * d, r = rnd(13, 28), gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(' + rgb + ',.42)'); gr.addColorStop(1, 'rgba(' + rgb + ',0)'); g.fillStyle = gr; g.fillRect(0, 0, 96, 96);
+  }
+  g.globalCompositeOperation = 'source-atop'; const sh = g.createLinearGradient(0, 14, 0, 84);
+  sh.addColorStop(0, 'rgba(255,255,255,.28)'); sh.addColorStop(.5, 'rgba(128,128,128,0)'); sh.addColorStop(1, 'rgba(0,0,0,.4)'); g.fillStyle = sh; g.fillRect(0, 0, 96, 96);
+  return c;
+}
+function glowSprite(stops) {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  stops.forEach(s => gr.addColorStop(s[0], s[1])); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return c;
+}
+const SMOKE = [[0,1,2].map(() => puffSprite('226,226,222')), [0,1,2].map(() => puffSprite('46,42,40')), [0,1,2].map(() => puffSprite('156,138,112'))];
+const FIRE = glowSprite([[0,'rgba(255,255,245,1)'],[.22,'rgba(255,226,130,.92)'],[.5,'rgba(255,128,34,.5)'],[1,'rgba(255,60,0,0)']]);
+const EMBER = glowSprite([[0,'rgba(255,196,110,.9)'],[.4,'rgba(226,84,22,.5)'],[1,'rgba(110,18,0,0)']]);
+
+function puff(k, p, v, r, gr, a, life, t) { parts.push({ k, p, v, r, gr, a, life, t: t || 0, sp: (Math.random() * 3) | 0 }); }
+function say(s) { call.s = s; call.t = performance.now(); }
+function useStore(name, n, btn, label) {
+  if (rearm[name]) return false;
+  stores[name] = Math.max(0, stores[name] - n);
+  if (stores[name] === 0) {
+    rearm[name] = true; $(btn).textContent = 'REARM';
+    setTimeout(() => { stores[name] = FULL[name]; rearm[name] = false; $(btn).textContent = label + ' ' + FULL[name]; }, 4000);
+  } else $(btn).textContent = label + ' ' + stores[name];
+  return true;
+}
+function fireRound() {
+  if (!useStore('gun', 5, 'bGun', 'GUN')) return;
+  const c = cam3, a = rs() * .004, b = rs() * .004, dir = [c.F[0] + c.R[0]*a + c.U[0]*b, c.F[1] + c.R[1]*a + c.U[1]*b, c.F[2] + c.R[2]*a + c.U[2]*b];
+  shots.push({ k:'g', p: wpos(.3, -.55, 1.6), v: [dir[0] * 1000, dir[1] * 1000, dir[2] * 1000], t:0, life:1.3 });
+  muzzle = 1; shake = Math.max(shake, 2.5); sndGun();
+  if (Math.random() < .5) puff(0, wpos(.3 + rs() * .05, -.5, 1.9), vadd([rs(), rs(), 1], c.F, 4), .08, 1.2, .22, rnd(.5, .9));
+}
+let rail = 1;
+function fireMissile() {
+  if (!useStore('aim', 1, 'bAim', 'AIM-9')) return;
+  rail = -rail; const c = cam3;
+  shots.push({ k:'m', p: wpos(rail * 1.3, -.9, 2.6), v: vadd([0, 0, -1.5], c.F, 25), dir: vadd(c.F, c.U, .012), Rl: c.R, Ul: c.U,
+               t:0, t0:.12, burn:1.7, acc:260, life:1.9, wob:30, ph: rnd(6.283), td:0, pr:.18, pa:.36, size:2.2, len:2.9, wid:.13 });
+  say('FOX 2'); shake = Math.max(shake, 7); glare = Math.max(glare, .12); sndMotor(2.0, .75);
+  if (navigator.vibrate) navigator.vibrate(60);
+}
+function fireRocket() {
+  if (!useStore('rkt', 1, 'bRkt', 'RKT')) { ripple.n = 0; return; }
+  rail = -rail; const c = cam3, a = rs() * .014, b = rs() * .014;
+  const dir = [c.F[0] + c.R[0]*a + c.U[0]*b, c.F[1] + c.R[1]*a + c.U[1]*b, c.F[2] + c.R[2]*a + c.U[2]*b];
+  shots.push({ k:'r', p: wpos(rail * rnd(1.0, 1.4), rnd(-.9, -.65), 2.2), v: [dir[0] * 45, dir[1] * 45, dir[2] * 45], dir, Rl: c.R, Ul: c.U,
+               t:0, t0:0, burn:.8, acc:480, life: rnd(1.1, 1.5), wob:8, ph: rnd(6.283), td:0, pr:.1, pa:.24, size:1.2, len:1.4, wid:.07 });
+  shake = Math.max(shake, 4); sndMotor(.9, .4);
+}
+function trail(s, prev) {
+  const seg = vadd(s.p, prev, -1), L = vlen(seg), sp = Math.max(1, vlen(s.p) * .025);
+  s.td += L;
+  while (s.td >= sp && L > 0) {
+    s.td -= sp; const f = Math.max(0, 1 - s.td / L), j = sp * .18;
+    puff(0, [prev[0] + seg[0]*f + rs()*j, prev[1] + seg[1]*f + rs()*j, prev[2] + seg[2]*f + rs()*j],
+         [rs() * .6 - s.dir[0] * 3, rs() * .6 - s.dir[1] * 3, rs() * .5 + .25], s.pr + sp * .36, rnd(.4, 1.0), s.pa, rnd(1.5, 3.2));
+  }
+}
+function impact(p) {                                             // a round striking the ground
+  for (let i = 0; i < 3; i++) puff(2, vadd(p, [rs(), rs(), 0], .3), [rs() * 1.5, rs() * 1.5, rnd(2, 5)], .25, 2.2, .5, rnd(.8, 1.6));
+  parts.push({ k:5, p, v:[0,0,0], r:.5, a:1, life:.07, t:0 });
+}
+function explode(p, s) {
+  const d = Math.max(4, vlen(p)), low = p[2] < GROUND + 4 * s;
+  parts.push({ k:5, p, v:[0,0,0], r: 16 * s, a:1, life:.16, t:0 });
+  for (let i = 0; i < 11; i++) parts.push({ k:3, p: vadd(p, [rs(), rs(), rs()], 3 * s), v: [rs() * 13 * s, rs() * 13 * s, rnd(-3, 15) * s], r: rnd(3, 6) * s, gr: 11 * s, a:1, life: rnd(.45, .95), t:0 });
+  for (let i = 0; i < 13; i++) puff(1, vadd(p, [rs(), rs(), rs()], 4 * s), [rs() * 6 * s, rs() * 6 * s, rnd(1, 7) * s], rnd(3, 5) * s, rnd(3, 6) * s, .72, rnd(3.5, 7), -rnd(.05, .25));
+  for (let i = 0; i < 18; i++) { const a = rnd(6.283), e = rnd(-.3, 1.3), v = rnd(30, 75) * s; parts.push({ k:4, p: p.slice(), v: [Math.cos(a) * Math.cos(e) * v, Math.sin(a) * Math.cos(e) * v, Math.sin(e) * v], a:1, life: rnd(.5, 1.2), t:0 }); }
+  if (low) for (let i = 0; i < 9; i++) puff(2, vadd(p, [rs(), rs(), 0], 5 * s), [rs() * 9 * s, rs() * 9 * s, rnd(1, 6) * s], rnd(2, 4) * s, rnd(3, 6) * s, .55, rnd(2.5, 5), -rnd(0, .15));
+  shake = Math.max(shake, Math.min(16, 1500 * s / d)); glare = Math.max(glare, Math.min(.45, 70 * s / d));
+  sndBoom(Math.min(3.5, d / 340), s, Math.min(1, 260 / d));
+  if (navigator.vibrate && d < 600) setTimeout(() => navigator.vibrate(120), d / 340 * 1000);
+}
+function fxStep(now) {
+  const dt = Math.min(.05, (now - lastFx) / 1000 || 0); lastFx = now;
+  fc.setTransform(fdpr, 0, 0, fdpr, 0, 0); fc.clearRect(0, 0, W, H);
+  if (!shots.length && !parts.length && !gun.on && !ripple.n && glare < .01 && shake < .2) { if (shook) { view.style.transform = ''; shook = false; } return; }
+  basis();
+  if (gun.on) { gun.acc += dt * 18; while (gun.acc >= 1) { gun.acc--; fireRound(); } }
+  if (ripple.n) { ripple.acc += dt; while (ripple.n && ripple.acc >= .09) { ripple.acc -= .09; ripple.n--; fireRocket(); } }
+  // projectiles
+  for (let i = shots.length - 1; i >= 0; i--) {
+    const s = shots[i], prev = s.p; s.t += dt;
+    if (s.k === 'g') {
+      s.v[2] -= 9.8 * dt; s.p = vadd(s.p, s.v, dt);
+      if (s.p[2] < GROUND) { impact([s.p[0], s.p[1], GROUND]); shots.splice(i, 1); } else if (s.t > s.life) shots.splice(i, 1);
+      continue;
+    }
+    const burning = s.t > s.t0 && s.t < s.burn;
+    if (burning) {
+      const w = s.wob * Math.exp(-s.t * 1.6) * dt, a = s.t * 9 + s.ph;
+      s.v = vadd(vadd(vadd(s.v, s.dir, s.acc * dt), s.Rl, Math.cos(a) * w), s.Ul, Math.sin(a) * w);
+    } else s.v[2] -= 9.8 * dt;
+    s.p = vadd(s.p, s.v, dt);
+    if (burning) trail(s, prev);
+    if (s.p[2] < GROUND) { s.p[2] = GROUND; explode(s.p, s.size); shots.splice(i, 1); }
+    else if (s.t > s.life) { explode(s.p, s.size); shots.splice(i, 1); }
+  }
+  // particles
+  const drag = Math.exp(-dt * 1.6);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.t += dt;
+    if (p.t < 0) continue;
+    if (p.t > p.life) { parts.splice(i, 1); continue; }
+    p.p = vadd(p.p, p.v, dt);
+    if (p.k === 4) { p.v[2] -= 9.8 * dt; continue; }
+    p.v[0] *= drag; p.v[1] *= drag; p.v[2] = p.v[2] * drag + (p.k === 1 ? 1.4 : .25) * dt;
+    if (p.gr) { p.r += p.gr * dt; p.gr *= Math.exp(-dt * .7); }
+  }
+  if (parts.length > 1500) parts.splice(0, parts.length - 1500);
+  // smoke and dust
+  fc.globalCompositeOperation = 'source-over';
+  for (const p of parts) {
+    if (p.k > 2 || p.t < 0) continue;
+    const q = proj(p.p); if (!q) continue;
+    const R = p.r * q[3]; if (R < .5 || q[0] < -R * 2 || q[0] > W + R * 2 || q[1] < -R * 2 || q[1] > H + R * 2) continue;
+    fc.globalAlpha = p.a * Math.pow(1 - p.t / p.life, 1.4) * Math.min(1, p.t / .06) * Math.min(1, 110 / R) * Math.max(.1, Math.min(1, q[2] / 45));
+    fc.drawImage(SMOKE[p.k][p.sp], q[0] - R * 1.6, q[1] - R * 1.6, R * 3.2, R * 3.2);
+  }
+  // rocket and missile bodies
+  fc.globalAlpha = 1; fc.lineCap = 'butt';
+  for (const s of shots) {
+    if (s.k === 'g') continue;
+    const q = proj(s.p); if (!q || q[2] > 90) continue;
+    const sp = vlen(s.v) || 1, n = proj(vadd(s.p, s.v, s.len / sp)); if (!n) continue;
+    fc.strokeStyle = '#aeb2b6'; fc.lineWidth = Math.max(1, s.wid * q[3]); fc.beginPath(); fc.moveTo(q[0], q[1]); fc.lineTo(n[0], n[1]); fc.stroke();
+  }
+  // everything that glows
+  fc.globalCompositeOperation = 'lighter';
+  for (const p of parts) {
+    if (p.k < 3 || p.t < 0) continue;
+    const q = proj(p.p); if (!q) continue;
+    const f = p.t / p.life;
+    if (p.k === 4) {
+      const e = proj(vadd(p.p, p.v, -.03)); if (!e) continue;
+      fc.globalAlpha = 1 - f; fc.strokeStyle = '#ffb35a'; fc.lineWidth = Math.max(1, .25 * q[3]); fc.beginPath(); fc.moveTo(q[0], q[1]); fc.lineTo(e[0], e[1]); fc.stroke();
+    } else {
+      const R = Math.max(2, (p.k === 5 ? p.r * (1 + f * 2.5) : p.r) * q[3]);
+      fc.globalAlpha = (1 - f) * (p.k === 5 ? 1 : .9);
+      fc.drawImage(p.k === 3 && f > .45 ? EMBER : FIRE, q[0] - R, q[1] - R, R * 2, R * 2);
+    }
+  }
+  fc.lineCap = 'round';
+  for (const s of shots) {
+    const q = proj(s.p); if (!q) continue;
+    if (s.k === 'g') {                                           // tracer streak
+      const e = proj(vadd(s.p, s.v, -.011)) || q, w = Math.max(1.3, .16 * q[3]);
+      fc.globalAlpha = .55; fc.strokeStyle = '#ff5a1e'; fc.lineWidth = w * 2.6; fc.beginPath(); fc.moveTo(q[0], q[1]); fc.lineTo(e[0], e[1]); fc.stroke();
+      fc.globalAlpha = 1; fc.strokeStyle = '#fff3c4'; fc.lineWidth = w; fc.beginPath(); fc.moveTo(q[0], q[1]); fc.lineTo(e[0], e[1]); fc.stroke();
+    } else if (s.t > s.t0 && s.t < s.burn) {                     // motor flare with a soft halo
+      const R = Math.min(170, Math.max(4, rnd(.8, 1.3) * (s.k === 'm' ? 1 : .6) * q[3]));
+      fc.globalAlpha = 1; fc.drawImage(FIRE, q[0] - R, q[1] - R, R * 2, R * 2);
+      fc.globalAlpha = .28; fc.drawImage(FIRE, q[0] - R * 3.2, q[1] - R * 3.2, R * 6.4, R * 6.4);
+    }
+  }
+  if (muzzle > 0) {                                              // muzzle flash, lower right of the view
+    const mx = bore.x + focal * .3 / 1.6, my = bore.y + focal * .55 / 1.6, R = rnd(60, 120) * u;
+    fc.globalAlpha = muzzle; fc.drawImage(FIRE, mx - R, my - R, R * 2, R * 2);
+    fc.strokeStyle = '#ffe9a8'; fc.lineWidth = 2 * u;
+    for (let i = 0; i < 6; i++) { const a = rnd(6.283), l = rnd(40, 120) * u; fc.globalAlpha = muzzle * rnd(.3, .9); fc.beginPath(); fc.moveTo(mx, my); fc.lineTo(mx + Math.cos(a) * l, my + Math.sin(a) * l * .7); fc.stroke(); }
+    muzzle = gun.on ? rnd(.2, .7) : 0;
+  }
+  if (glare > .01) { fc.globalAlpha = glare; fc.fillStyle = '#ffc890'; fc.fillRect(0, 0, W, H); glare *= Math.exp(-dt * 9); }
+  fc.globalAlpha = 1; fc.globalCompositeOperation = 'source-over';
+  if (shake > .2) { view.style.transform = 'translate(' + (rs() * shake).toFixed(1) + 'px,' + (rs() * shake).toFixed(1) + 'px)'; shook = true; shake *= Math.exp(-dt * 7); }
+  else if (shook) { view.style.transform = ''; shook = false; }
+}
+
+/* ---------- sound (synthesised, no audio files) ---------- */
+let AC = null, noiseBuf = null, master = null, sndOn = true;
+function audioInit() {
+  if (AC) { AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const comp = AC.createDynamicsCompressor(); master = AC.createGain(); master.gain.value = .9; master.connect(comp); comp.connect(AC.destination);
+  } catch (e) { AC = null; }
+}
+function noise(t0, dur, type, f0, f1, gain, attack) {
+  if (!AC || !sndOn) return;
+  const t = AC.currentTime + t0, src = AC.createBufferSource(), fl = AC.createBiquadFilter(), g = AC.createGain();
+  src.buffer = noiseBuf; src.loop = true; fl.type = type; fl.Q.value = .8;
+  fl.frequency.setValueAtTime(f0, t); fl.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + (attack || .005)); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  src.connect(fl); fl.connect(g); g.connect(master); src.start(t, Math.random() * 1.5); src.stop(t + dur + .05);
+}
+function thump(t0, f0, f1, dur, gain) {
+  if (!AC || !sndOn) return;
+  const t = AC.currentTime + t0, o = AC.createOscillator(), g = AC.createGain();
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + .05);
+}
+function sndGun() { noise(0, .075, 'lowpass', 3200, 700, .55); thump(0, 150, 55, .07, .5); }
+function sndMotor(dur, gain) { noise(0, dur, 'bandpass', 1100, 240, gain, .04); noise(0, dur * 1.1, 'lowpass', 320, 70, gain * .9, .05); }
+function sndBoom(delay, size, near) { const g = Math.max(.15, near); noise(delay, 1.6 + size, 'lowpass', 1000, 40, .95 * g, .01); thump(delay, 95, 26, 1.1 + size * .5, .95 * g); }
+
+
+/* ---------- engine note and stall warning ----------
+   A pretend energy level: nose down builds it (engine winds up), nose up bleeds it off (engine winds down),
+   and holding the nose up until it runs out sounds the stall horn. It does not change the real speed readout. */
+const eng = { on:false, e:.6, stall:false, nodes:null };
+function engineStart() {
+  eng.e = .6; eng.stall = false; eng.on = true;
+  if (!AC || eng.nodes) return;
+  const out = AC.createGain(); out.gain.value = 0; out.connect(master);
+  const mk = (type, f, q, g) => { const src = AC.createBufferSource(), fl = AC.createBiquadFilter(), gn = AC.createGain();
+    src.buffer = noiseBuf; src.loop = true; fl.type = type; fl.frequency.value = f; fl.Q.value = q; gn.gain.value = g;
+    src.connect(fl); fl.connect(gn); gn.connect(out); src.start(); return { src, fl, gn }; };
+  const osc = (type, g) => { const o = AC.createOscillator(), gn = AC.createGain(); o.type = type; gn.gain.value = g; o.connect(gn); gn.connect(out); o.start(); return { o, gn }; };
+  const horn = AC.createGain(); horn.gain.value = 0; horn.connect(master);
+  const h1 = AC.createOscillator(), h2 = AC.createOscillator(); h1.type = h2.type = 'square'; h1.frequency.value = 470; h2.frequency.value = 590;
+  h1.connect(horn); h2.connect(horn); h1.start(); h2.start();
+  eng.nodes = { out, rumble: mk('lowpass', 400, .7, 1), hiss: mk('bandpass', 2600, 1.2, .25), w1: osc('sawtooth', .035), w2: osc('sine', .05), horn, h1, h2 };
+}
+function engineStop() {
+  eng.on = false; eng.stall = false;
+  const n = eng.nodes; if (!n) return; eng.nodes = null;
+  n.out.gain.setTargetAtTime(0, AC.currentTime, .05); n.horn.gain.setTargetAtTime(0, AC.currentTime, .01);
+  setTimeout(() => { [n.rumble.src, n.hiss.src, n.w1.o, n.w2.o, n.h1, n.h2].forEach(x => { try { x.stop(); } catch (e) {} }); }, 400);
+}
+function engineStep(now, dt) {
+  if (!eng.on) return;
+  const p = S.pitch;
+  eng.e += -Math.sin(p * D) * .25 * dt;
+  if (Math.abs(p) < 5) eng.e += (.6 - eng.e) * .08 * dt;
+  eng.e = Math.max(0, Math.min(1, eng.e));
+  if (!eng.stall && eng.e < .08 && p > 6) eng.stall = true;
+  else if (eng.stall && (eng.e > .2 || p < 0)) eng.stall = false;
+  const n = eng.nodes; if (!n) return;
+  const t = AC.currentTime, e = eng.e;
+  n.out.gain.setTargetAtTime(.1 + .16 * e, t, .2);
+  n.rumble.fl.frequency.setTargetAtTime(160 + 1200 * e * e, t, .2);
+  n.hiss.fl.frequency.setTargetAtTime(1500 + 3000 * e, t, .2); n.hiss.gn.gain.setTargetAtTime(.08 + .4 * e, t, .2);
+  n.w1.o.frequency.setTargetAtTime(520 + 1900 * e, t, .25); n.w2.o.frequency.setTargetAtTime((520 + 1900 * e) * 2.02, t, .25);
+  n.horn.gain.setTargetAtTime(eng.stall && Math.floor(now / 140) % 2 ? .11 : 0, t, .004);
+}
+
+/* ---------- back to the start screen ---------- */
+let watchId = null;
+function exitToMenu() {
+  if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  removeEventListener('deviceorientationabsolute', onOri); removeEventListener('deviceorientation', onOri); removeEventListener('devicemotion', onMotion);
+  if (vid.srcObject) { vid.srcObject.getTracks().forEach(t => t.stop()); vid.srcObject = null; }
+  Object.assign(S, { hdg:null, hdgAbs:false, pitch:0, roll:0, lat:null, lon:null, alt:null, spd:null, crs:null, acc:null, vs:null, g:null, gMax:1, fixT:0, sim:false, camOn:false, oriT:0 });
+  warn.cam = warn.gps = warn.ori = ''; SIM.t0 = 0; gotAbs = false; lastFix = null; track.length = 0; altHist.length = 0;
+  shots.length = 0; parts.length = 0; gun.on = false; ripple.n = 0; glare = 0; shake = 0;
+  tgt.on = false; tgt.faces = []; tgt.state = 'OFF'; $('bTgt').textContent = 'TGT OFF';
+  engineStop();
+  if (wake) { try { wake.release(); } catch (e) {} wake = null; }
+  $('bar').hidden = true; $('start').hidden = false; map.dirty = true;
+}
+
+/* weapon controls */
+(function () {
+  const b = $('bGun'), on = e => { e.preventDefault(); audioInit(); gun.on = true; b.classList.add('on'); say('GUNS'); }, off = () => { gun.on = false; b.classList.remove('on'); };
+  b.addEventListener('pointerdown', on);
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => b.addEventListener(n, off));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+  addEventListener('blur', off);
+  $('bRkt').onclick = () => { audioInit(); if (rearm.rkt || ripple.n) return; basis(); ripple.n = Math.min(6, stores.rkt); ripple.acc = .09; say('ROCKETS'); if (navigator.vibrate) navigator.vibrate(40); };
+  $('bAim').onclick = () => { audioInit(); basis(); fireMissile(); };
+  $('bSnd').onclick = () => { sndOn = !sndOn; $('bSnd').textContent = 'SND ' + (sndOn ? 'ON' : 'OFF'); if (master) master.gain.setTargetAtTime(sndOn ? .9 : 0, AC.currentTime, .03); };
+  $('bExit').onclick = exitToMenu;
+  $('bGun').textContent = 'GUN ' + FULL.gun; $('bRkt').textContent = 'RKT ' + FULL.rkt; $('bAim').textContent = 'AIM-9 ' + FULL.aim;
+})();
+
 /* ---------- drawing ---------- */
 function headingTape() {
   const y = safe.t + 6 * u, cx = W / 2, w = Math.min(W - safe.l - safe.r - 20 * u, 560 * u), h = S.hdg;
@@ -380,7 +692,7 @@ function dataBlock() {
   rows.push(pad(now.getUTCHours(), 2) + ':' + pad(now.getUTCMinutes(), 2) + ':' + pad(now.getUTCSeconds(), 2) + ' Z');
   rows.push(S.acc == null ? 'GPS ---' : 'GPS \u00b1' + Math.round(S.acc) + 'M');
   if (S.g != null) rows.push('G ' + S.g.toFixed(1) + '  MAX ' + S.gMax.toFixed(1));
-  let y = H - safe.b - 56 - rows.length * lh;
+  let y = H - safe.b - BAR - rows.length * lh;
   for (const r of rows) { text(r, x, y, 12.5, 'right'); y += lh; }
 }
 function frame(now) {
@@ -391,7 +703,12 @@ function frame(now) {
   const cy = land ? Math.max(H * .5, topEnd + H * .2) : H * .42;
   const tapeH = Math.min(land ? H * .42 : H * .3, 260 * u);
   const xl = land ? W * .23 : safe.l + 64 * u, xr = land ? W * .77 : W - safe.r - 76 * u;
+  bore.x = W / 2; bore.y = cy;
+  engineStep(now, Math.min(.1, (now - lastEng) / 1000 || 0)); lastEng = now;
+  fxStep(now);
   ladder(W / 2, cy, (xr - xl) * (land ? .22 : .2), tapeH * .62);
+  if (call.s && now - call.t < 900) text(call.s, W / 2, cy + 44 * u, 16, 'center');
+  if (eng.stall && Math.floor(now / 140) % 2) { text('STALL', W / 2, cy - 46 * u, 30, 'center'); ctx.strokeRect(W / 2 - 58 * u, cy - 66 * u, 116 * u, 38 * u); }
   // speed
   const spd = S.spd == null ? null : S.spd * U.spd;
   vTape(xl, cy, tapeH, spd, 5, 10, 50, -1, 'GS ' + U.sU, true);
@@ -435,14 +752,14 @@ async function engage() {
   const asks = [];
   try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) asks.push(DeviceOrientationEvent.requestPermission()); } catch (e) {}
   try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) asks.push(DeviceMotionEvent.requestPermission()); } catch (e) {}
-  $('start').hidden = true; $('bar').hidden = false;
+  $('start').hidden = true; $('bar').hidden = false; audioInit(); engineStart(); resize();
   const res = await Promise.allSettled(asks);
   if (res.some(r => r.status === 'rejected' || r.value === 'denied')) warn.ori = 'MOTION DENIED';
   addEventListener('deviceorientationabsolute', onOri);
   addEventListener('deviceorientation', onOri);
   addEventListener('devicemotion', onMotion);
-  setTimeout(() => { if (!S.oriT && !warn.ori) warn.ori = 'NO COMPASS'; }, 3000);
-  if (navigator.geolocation) navigator.geolocation.watchPosition(onFix, onFixErr, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
+  setTimeout(() => { if (!S.oriT && !warn.ori && $('start').hidden && !S.sim) warn.ori = 'NO COMPASS'; }, 3000);
+  if (navigator.geolocation) watchId = navigator.geolocation.watchPosition(onFix, onFixErr, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
   else warn.gps = 'NO GPS';
   keepAwake();
   await startCam();
@@ -463,7 +780,7 @@ function simStep(now) {
   if (!tl || distM(lat, lon, tl[0], tl[1]) > 25) { track.push([lat, lon]); if (track.length > 90) track.shift(); }
 }
 function demo() {
-  S.sim = true; $('start').hidden = true; $('bar').hidden = false;
+  S.sim = true; $('start').hidden = true; $('bar').hidden = false; audioInit(); engineStart(); resize();
   loadRoads(SIM.lat, SIM.lon, 2600);
 }
 
