@@ -35,12 +35,18 @@ button.w:active,button.w.on{background:#ffb43d;color:#000}
 button{font:14px var(--f);color:var(--g);background:rgba(0,20,8,.35);border:1.5px solid var(--g);
   border-radius:0;padding:6px 7px;min-width:52px;letter-spacing:.04em;text-shadow:0 0 3px #000}
 button:active{background:var(--g);color:#000}
-#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
-  background:rgba(0,8,3,.88);text-align:center;padding:24px}
+#start{position:fixed;inset:0;z-index:10;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;
+  background:#000803;text-align:center;
+  padding:calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 22px) calc(env(safe-area-inset-bottom) + 28px) calc(env(safe-area-inset-left) + 22px)}
+#start .in{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
 #start h1{margin:0;font-size:44px;font-weight:400;letter-spacing:.3em;text-indent:.3em;text-shadow:0 0 12px rgba(61,255,122,.6)}
-#start p{margin:0;max-width:30em;font-size:14px;line-height:1.5;opacity:.85}
+#start p{margin:0;max-width:30em;font-size:14px;line-height:1.5}
+#start ul{margin:0;padding:0;list-style:none;max-width:30em;font-size:14px;line-height:1.45;text-align:left}
+#start li{margin:0 0 9px;padding-left:1.1em;text-indent:-1.1em}
+#start li::before{content:"> "}
 #start .row{display:flex;gap:12px}
 #start button{font-size:18px;padding:12px 22px}
+#bar{z-index:5}
 #note{color:#ffd23d;min-height:1.5em}
 [hidden]{display:none!important}
 </style>
@@ -64,13 +70,21 @@ button:active{background:var(--g);color:#000}
   <button id="bSnd">SND ON</button>
   <button id="bExit">EXIT</button>
 </div>
-<div id="start">
+<div id="start"><div class="in">
   <h1>HUD</h1>
-  <p>Hold the device up and look through it. Allow camera, location and motion when asked. DEMO needs no camera: point the device to fly, or it flies itself if motion is refused. Tap the map to change its range. The amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9. TGT tracks vehicles and locks the one nearest the centre, so AIM-9 homes on it. Point the nose down and the engine winds up, hold it up too long and you get a stall warning.</p>
-  <p style="color:#ffd23d">Passenger use only. Never use this while you are driving.</p>
+  <p>Hold the device up and look through it.</p>
   <div class="row"><button id="bGo">ENGAGE</button><button id="bSim">DEMO</button></div>
   <p id="note"></p>
-</div>
+  <p style="color:#ffd23d">Passenger use only. Never use this while you are driving.</p>
+  <ul>
+    <li>ENGAGE uses the camera. Allow camera, location and motion when asked.</li>
+    <li>DEMO needs no camera. Point the device to fly, or it flies itself if motion is refused.</li>
+    <li>Amber buttons fire simulated weapons: hold GUN, tap RKT or AIM-9.</li>
+    <li>TGT tracks vehicles and locks the one nearest the centre, so AIM-9 homes on it.</li>
+    <li>Nose down and the engine winds up. Hold the nose up too long and you get a stall warning.</li>
+    <li>Tap the map to change its range. EXIT brings you back here.</li>
+  </ul>
+</div></div>
 
 <script>
 'use strict';
@@ -964,6 +978,7 @@ function dataBlock() {
   for (const r of rows) { text(r, x, y, 12.5, 'right'); y += lh; }
 }
 function frame(now) {
+  if (!$('start').hidden) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); requestAnimationFrame(frame); return; }
   if (S.sim) simStep(now);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   ctx.strokeStyle = G; ctx.fillStyle = G; ctx.lineWidth = 1.4 * u; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
